@@ -1,7 +1,7 @@
 # Recording one real manual bunker measurement
 
-The recorder is separate from the bot. It finds an already-open WGT window
-and reads two BEFORE images and two AFTER images. It never opens WGT, activates
+The recorder is separate from the bot. It finds an already-open target application window
+and reads two BEFORE images and two AFTER images. It never opens the target application, activates
 a window, moves the pointer, clicks, changes aim, selects a club or swings.
 It holds the existing controller lock while running, preventing a nine-hole
 controller in this workspace from running alongside it. F9 is checked during
@@ -11,17 +11,17 @@ is unchanged.
 
 ## First measurement — no screenshots to send and no commands to copy
 
-1. When you choose to collect data, open WGT yourself in **SOLO stroke play**.
+1. When you choose to collect data, open the target application yourself in **SOLO stroke play**.
    Stop any automation. Get to a bunker with **LW** selected. Keep the usual
    **1288 × 728** window layout; the recorder does not resize it. Set your aim
    and shot mode manually. Make the floating distance/elevation badge, club
    range, bunker lie, wind and your player/stroke HUD visible.
-2. Open **WGT Shot Stats yourself before the shot**, showing the previous
+2. Open **the Shot Stats panel yourself before the shot**, showing the previous
    shot's CARRY, ROLL and POWER. The recorder needs that baseline to distinguish
    a new result from an old panel. Leave the panel in its established position.
 3. In the workspace, double-click **Record_Manual_Bunker.cmd**. Choose **1**,
    then type **SOLO** to confirm single-player manual play. During the eight-
-   second countdown, switch to the existing WGT window yourself. Keep it
+   second countdown, switch to the existing target application window yourself. Keep it
    unobstructed and do not take a shot yet.
 4. Wait for the two local images to be read, then switch back to the recorder
    console yourself. Before swinging, confirm it says **BEFORE SAVED**,
@@ -29,14 +29,14 @@ is unchanged.
    all numbers rather than `None`. OCR can take a while; wait for this message.
    If any condition/baseline is missing, use **3**, type **DISCARD**, make that
    field visible and repeat **1**. Do not supply a guessed value.
-5. Return to WGT yourself and take **exactly one manual shot**, using your own
+5. Return to the target application yourself and take **exactly one manual shot**, using your own
    chosen power. Keep aim, club and mode unchanged after the BEFORE capture.
    If you notice wind, lie or elevation changing before the shot, discard and
    recapture BEFORE instead. **26% is not a required power setting.**
 6. After the ball stops, keep the fresh Shot Stats visible and wait for the
    next ready HUD showing the same hole and exactly one higher stroke count.
    Return to the recorder, choose **2**, and type **ONE** only if exactly one
-   manual shot was taken with the confirmed setup. Switch back to WGT during
+   manual shot was taken with the confirmed setup. Switch back to the target application during
    the eight-second countdown. Keep its HUD and stats unobstructed.
 7. Wait for reading to finish and check the console. **RESULT: VERIFIED** means
    every requested field passed its checks and the new panel was attributed to
@@ -79,9 +79,9 @@ record verifies those displayed numbers and this documented attribution;
 it does not validate bunker physics or guarantee wind stayed fixed in flight.
 If attribution fails, readable values are merely unattributed partial evidence.
 
-- Results: `wgt_calibration/manual_bunker/records/<id>.json`.
-- Pending setup: `wgt_calibration/manual_bunker/pending.json`.
-- Discarded setups: `wgt_calibration/manual_bunker/discarded/`.
+- Results are saved as `records/<id>.json` in the configured manual bunker recording directory.
+- `pending.json` holds an unfinished setup in that directory.
+- The `discarded/` subdirectory retains discarded setups.
 - Local PNG evidence, timestamps and SHA-256 links:
   `automation_debug/manual_bunker/<capture-id>/`.
 

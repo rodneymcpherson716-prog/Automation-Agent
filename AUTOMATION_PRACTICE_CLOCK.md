@@ -1,9 +1,10 @@
 # Solo practice with the alternate-shot time budget
 
 The user requested a simulated 60-second shot clock on November 14, 2026,
-then changed this practice run to **90 seconds**. Use
-`--solo-confirmed --practice-shot-clock 90` for the current solo practice.
-The 60-second option remains available; real alternate-shot timing remains 60.
+then changed this practice run to **90 seconds**. Confirmed solo runs now
+default to a 90-second simulated clock; use `--practice-shot-clock 60` to
+choose 60 seconds or `--practice-shot-clock 0` to disable it. Real
+alternate-shot timing remains 60 seconds and is not changed by this option.
 The clock starts at the original capture of each independently identified ready
 shot, before OCR and measurement revalidation. Rereads, club changes and a
 temporarily unreadable HUD retain that deadline. A verified new hole/stroke
@@ -17,7 +18,7 @@ The simulated clock never supplies a missing multiplayer countdown. Real
 alternate-shot games still require their visible remaining timer.
 
 F9, foreground, geometry, ownership, freshness and bunker guards remain active.
-Leave WGT selected and do not use the mouse/keyboard during live play.
+Leave the target application selected and do not use the mouse/keyboard during live play.
 
 Clock tests include capture-time accounting, both durations and expired-clock
 rejection. The other 73 focused context, putt freshness, solo and

@@ -53,7 +53,9 @@ def hole_intro(frame, ocr, expected):
             continue
         banner = frame[y+round(.235*h):y+round(.30*h), x+round(.027*w):x+round(.44*w)]
         labels = ocr(banner, modes=(7,), scale=4)
-        pattern = rf'\bHOLE\s+{expected}\s+PAR\s+[3-6]\b'
+        # The compact PAR 5 glyph can OCR as PARS. The adjacent HANDICAP
+        # label still verifies the banner layout and the hole number is exact.
+        pattern = rf'\bHOLE\s+{expected}\s+PAR(?:\s*[3-6]\b|S\s+HANDICAP\b)'
         if not any(re.search(pattern, label.upper()) for label in labels):
             continue
         bx, by = x+round(.79*w), y+round(.882*h)
@@ -73,17 +75,19 @@ def next_hole(hole):
 
 def continue_to_tee(live,safety,sct,rect,previous,timeout=90):
     """One guarded Continue click; never repeat it after an ambiguous outcome."""
+    expected=next_hole(previous)
+    deadline=time.perf_counter()+min(timeout,20)
     first=None
-    for _ in range(2):
+    while time.perf_counter()<deadline:
         safety.check()
         frame=live.capture(sct,rect)
         found=scorecard(frame,live.ocr_variants)
-        if found is None or first is not None and found['button']!=first['button']:
-            raise RuntimeError('Completed scorecard/Continue control could not be verified twice')
+        if found is not None and first is not None and found['button']==first['button']:
+            _click_continue(live,safety,sct,rect,frame,found,'round_continue_verified',previous)
+            return await_tee(live,safety,sct,rect,expected,timeout)
         first=found
         safety.wait(.25)
-    _click_continue(live,safety,sct,rect,frame,first,'round_continue_verified',previous)
-    return await_tee(live,safety,sct,rect,next_hole(previous),timeout)
+    raise RuntimeError('Completed scorecard/Continue control could not be verified twice')
 
 
 def _click_continue(live,safety,sct,rect,frame,first,detection,hole):
@@ -94,7 +98,7 @@ def _click_continue(live,safety,sct,rect,frame,first,detection,hole):
     if not (fresh[y:y+h,x:x+w]==frame[y:y+h,x:x+w]).all():
         raise RuntimeError('Continue button changed before input; no click')
     sx,sy=rect['left']+x+w//2,rect['top']+y+h//2
-    if not live.point_in_wgt(safety.hwnd,sx,sy):
+    if not live.point_in_target_window(safety.hwnd,sx,sy):
         raise RuntimeError('Continue control is occluded')
     live.diagnostic_state(detection,dict(hole=hole,panel=first),fresh)
     live.move_to(sx,sy)
@@ -135,23 +139,27 @@ def await_tee(live,safety,sct,rect,expected,timeout=90,require_intro=False):
     raise RuntimeError('Next tee not verified after Continue; no automatic retry')
 
 
-def run_round(live,safety,sct,rect,reference,holes,max_shots):
+def run_round(live,safety,sct,rect,reference,holes,max_shots,*,expected_start=None):
     completed=[]
     for index in range(1,holes+1):
         live.DIAGNOSTICS.scope=f'hole_{index:02d}_'
         live.GAME.completed=False
+        live.GAME.completed_hole=None
         live.DIAGNOSTICS.event('round_hole_started',round_hole=index,requested_holes=holes)
-        result=live.run_hole(safety,sct,rect,reference,max_shots)
+        result=live.run_hole(safety,sct,rect,reference,max_shots,expected_start=expected_start)
         if result!='complete':
             raise RuntimeError('Hole completion is unverified; round cannot advance')
         current=getattr(live.GAME,'completed_hole',None)
-        if not isinstance(current,int):
+        if type(current) is not int or not 1<=current<=18:
             raise RuntimeError('Completed hole number is unverified')
+        if expected_start is not None and current!=expected_start['hole']:
+            raise RuntimeError('Completed hole does not match the verified tee; round cannot advance')
         if current in completed:
             raise RuntimeError('Duplicate completed hole; round cannot advance')
         completed.append(current)
         live.DIAGNOSTICS.state('round_progress',dict(requested=holes,completed_holes=completed))
         live.DIAGNOSTICS.event('round_hole_verified',round_hole=index,hole=current,completed_holes=completed)
         if index<holes:
-            continue_to_tee(live,safety,sct,rect,current)
+            tee=continue_to_tee(live,safety,sct,rect,current)
+            expected_start=dict(hole=tee['hole'],shot=tee['shot'])
     return dict(outcome='round_complete',requested_holes=holes,completed_holes=completed)

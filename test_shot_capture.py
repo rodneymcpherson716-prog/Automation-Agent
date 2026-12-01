@@ -20,6 +20,7 @@ from vision_engine import PowerCalibration, Session
 from shot_capture import build_shot_capture, ding_reading
 from shot_store import DATABASE, import_captures
 from test_learning import state, result
+from runtime_compat import TEAM_HUD_READER_ID
 
 
 def trace(shot_id='offline:1'):
@@ -89,7 +90,7 @@ class ShotCaptureTests(unittest.TestCase):
                 del a['fresh_stats']['roll_yd']
             elif defect == 'foreign':
                 a['game_context']['stats_owner'] = 'opponent1'
-                a['game_context']['source'] = 'wgt_team_hud_v1'
+                a['game_context']['source'] = TEAM_HUD_READER_ID
                 a['game_context']['confidence']['stats_owner'] = .99
             elif defect == 'wrong_stroke':
                 a['shot'] += 1
@@ -242,6 +243,15 @@ class ShotCaptureTests(unittest.TestCase):
             finally:
                 engine.close()
                 session.close('offline-test')
+            with closing(sqlite3.connect(root / DATABASE)) as database:
+                stages = database.execute(
+                    "SELECT stage FROM decision_events WHERE shot_id = ? "
+                    "AND stage <> 'shadow_recommendation' ORDER BY event_line",
+                    (session.shot_id(1),),
+                ).fetchall()
+            self.assertEqual([stage for stage, in stages],
+                             ['started', 'planned', 'swing_initiated', 'input_sent',
+                              'transition_verified', 'capture_recorded'])
 
     def test_sqlite_failure_keeps_the_json_artifact(self):
         with tempfile.TemporaryDirectory() as folder:

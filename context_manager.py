@@ -22,6 +22,7 @@ from game_state import (PLAYER, combine_context, turn_permission, swing_budget,
                       ALTERNATE_SHOT_TURN_SECONDS)
 from vision_engine import triangle_vector
 from terrain_handler import BUNKER_BLOCK_REASON, bunker_calibration_plan, is_bunker_state
+from runtime_compat import TEAM_HUD_READER_ID, resolve_calibration_path
 
 REGIONS={
     'match_header':(.005,.035,.995,.215),
@@ -298,7 +299,7 @@ class ContextObserver:
             raise ValueError('Practice shot clock requires confirmed solo play and 60 or 90 seconds')
         self.practice_shot_seconds=practice_shot_seconds
         self.solo_ready_reader=ready_reader
-        self.policy=policy if policy is not None else GamePolicy.load(self.root/'wgt_calibration/game_policy.json')
+        self.policy=policy if policy is not None else GamePolicy.load(resolve_calibration_path(self.root, 'game_policy.json'))
         if not isinstance(self.policy,GamePolicy):
             raise ValueError('Invalid game policy')
         self.last=None
@@ -316,7 +317,7 @@ class ContextObserver:
         self.layout_verified=False
         self.team_hud=None
         self.hud_cache=None
-        profile=self.root/'wgt_calibration/game_context_profile.json'
+        profile=resolve_calibration_path(self.root, 'game_context_profile.json')
         if profile.is_file():
             data=json.loads(profile.read_text(encoding='utf-8-sig'))
             if data.get('schema')!=1:
@@ -331,7 +332,7 @@ class ContextObserver:
             self.layout_verified=(data.get('verified_layout') is True
                                   and reference.is_relative_to(self.root.resolve()) and reference.is_file()
                                   and hashlib.sha256(reference.read_bytes()).hexdigest()==data.get('reference_sha256'))
-            if data.get('reader')=='wgt_team_hud_v1' and self.layout_verified:
+            if data.get('reader')==TEAM_HUD_READER_ID and self.layout_verified:
                 from multiplayer_hud import TeamHudReader
                 self.team_hud=TeamHudReader(self.root,data,reader,ready_reader)
 
@@ -387,7 +388,7 @@ class ContextObserver:
             context['layout_verified']=False  # The saved team layout is absent.
         if hud is not None:
             context['raw']['team_hud']=hud
-            context['source']='wgt_team_hud_v1'
+            context['source']=TEAM_HUD_READER_ID
             context['layout_verified']=self.layout_verified and hud['valid']
             if hud['valid']:
                 for key in ('format','players','teams','active_player','ball_owner','ball_team',
@@ -441,6 +442,14 @@ class ContextObserver:
                     for field in ('lie','lie_percent'):
                         facts[field]=trusted[field]
                         facts['confidence'][field]=trusted['confidence']
+                elif state.get('mode')=='PUTT' and facts.get('lie') is None:
+                    # Moving grid or camera pixels can add a low-confidence
+                    # word to the left of the independently readable lie label.
+                    green_words=[max((word['confidence'] for word in reading.get('words',())
+                                      if word['text'].upper()=='GREEN'),default=0) for reading in readings]
+                    if len(green_words)==2 and min(green_words)>=90:
+                        facts['lie']='GREEN'
+                        facts['confidence']['lie']=min(green_words)/100
             context['raw'][region]=readings
             for key,confidence in facts['confidence'].items():
                 if key not in FIELD_SOURCES[region]:
@@ -723,12 +732,12 @@ class GameCoordinator:
 
     def inspect_ready(self,safety,sct,rect,frame,state,captured_at):
         context=self.inspect(frame,state,captured_at=captured_at)
-        context=self.revalidate_putt(safety,sct,rect,frame,state,context)
+        context=self.revalidate_putt(safety,sct,rect,frame,state,context,attempts=3)
         if context.get('practice_clock') and time.perf_counter()>=context['timer_deadline']:
             raise RuntimeError(f'{context["turn_limit"]}-second practice shot clock expired; no swing')
         return context
 
-    def revalidate_putt(self,safety,sct,rect,frame,state,context,attempts=1):
+    def revalidate_putt(self,safety,sct,rect,frame,state,context,attempts=1,*,confirm_stability=False):
         """Bind slow putt OCR to a fresh, independently ready matching HUD.
 
         The four-second limit is unchanged. Every measured glyph mask, the
@@ -745,7 +754,7 @@ class GameCoordinator:
                 or any(state.get(k) is None for k in ('distance','unit','club_range','club_unit',
                                                       'elevation_ft','green_speed'))):
             return context
-        if time.perf_counter()-context['observed_at']<=1:
+        if not confirm_stability and time.perf_counter()-context['observed_at']<=1:
             return context
         masks=putt_measurement_masks(frame,state.get('sign'))
         if masks is None:
@@ -802,6 +811,24 @@ class GameCoordinator:
         if time.perf_counter()-captured>4:
             return context
         original=context['observed_at']
+        if confirm_stability:
+            # Observe the new frame itself before counting a second sample.
+            # The measurement and ready-control checks above apply to this frame.
+            fresh_state=dict(state)
+            fresh_context=self.inspect(fresh,fresh_state,captured_at=captured)
+            roles=('source','format','players','active_player','ball_owner','turn_state')
+            conditions=('lie','lie_percent','lie_loss_percent','strategy')
+            if (any(fresh_context.get(k)!=context.get(k) for k in roles)
+                    or any(fresh_state.get(k)!=state.get(k) for k in conditions)):
+                context['putt_measurements_changed']=True
+                return context
+            safety.check()
+            if time.perf_counter()-captured>4:
+                return context
+            if set(turn_permission(fresh_context,time.perf_counter())['reasons'])-{
+                    'turn evidence stale or absent','turn not stable across two captured frames'}:
+                return context
+            context['stable_frames']=fresh_context['stable_frames']
         if context.get('seconds_left') is not None:
             # Renewing measurement evidence never renews shot-clock time.
             deadline=min(context.get('timer_deadline',float('inf')),original+context['seconds_left'])
@@ -810,7 +837,7 @@ class GameCoordinator:
             self.observer.turn_deadline=min(tracked,deadline) if tracked is not None else deadline
         context['ocr_frame_at']=original
         context['observed_at']=captured
-        self.observer.last_time=captured  # Renew time, never the stable-frame count.
+        self.observer.last_time=captured
         context['observed_at_utc']=datetime.now(timezone.utc).isoformat()
         context['putt_revalidation']=dict(original_captured_at=original,captured_at=captured,
             matching_fields=list(masks),fresh_controls=True,fresh_wind_vector=list(vector),
@@ -917,46 +944,8 @@ class GameCoordinator:
                 raise RuntimeError('Wind changed before input; re-observe before swinging')
         frame,captured=self.refresh_turn_frame(safety,sct,rect,frame,current,captured)
         context=self.inspect_ready(safety,sct,rect,frame,current,captured)
-        original_lie=(current.get('lie'),deepcopy(current.get('lie_percent')),
-                      deepcopy(current.get('lie_loss_percent')))
-        original_owner=(context.get('format'),context.get('players'),
-                        context.get('active_player'),context.get('ball_owner'))
-        result=turn_permission(context,time.perf_counter())
-        # Full shot OCR can consume the four-second turn freshness budget.
-        # Only a user-confirmed, already recognized solo owner may get a few
-        # extra *fresh, independently captured and fully OCR-checked* attempts.
-        # Never refresh timestamps, synthesize stable frames, or waive a check.
-        transient={'turn evidence stale or absent',
-                   'turn not stable across two captured frames'}
-        if (not result['allowed'] and set(result['reasons']) <= transient
-                and self.observer.solo_confirmed is True
-                and context.get('source') == 'solo_user_confirmed_live_hud'
-                and not context.get('putt_measurements_changed')):
-            if current.get('mode')=='PUTT':
-                context=self.revalidate_putt(safety,sct,rect,frame,current,context,attempts=3)
-                result=turn_permission(context,time.perf_counter())
-            else:
-                source_frame=frame
-                for _ in range(3):
-                    safety.check()
-                    fresh_at=time.perf_counter()
-                    fresh=self.capture(sct,rect)
-                    if not _solo_static_hud_unchanged(source_frame,fresh,current,self.elevation_reader,self.distance_reader):
-                        raise RuntimeError('No game input: fresh solo HUD measurements changed or unverified')
-                    # Fresh observation must recheck the actual account/ready
-                    # controls, all conflict indicators and the independent lie.
-                    context=self.inspect_ready(safety,sct,rect,fresh,current,fresh_at)
-                    if (original_lie!=(current.get('lie'),current.get('lie_percent'),
-                                      current.get('lie_loss_percent')) or
-                        original_owner!=(context.get('format'),context.get('players'),
-                                         context.get('active_player'),context.get('ball_owner'))):
-                        raise RuntimeError('No game input: live lie or owner changed during turn refresh')
-                    result=turn_permission(context,time.perf_counter())
-                    safety.check()
-                    if result['allowed']:
-                        break
-                    if not set(result['reasons']) <= transient:
-                        break
+        context,result=self.refresh_solo_turn_context(
+            safety,sct,rect,frame,current,context)
         if context.get('putt_measurements_changed'):
             raise RuntimeError('No game input: the fresh putt badge disagrees with the planned measurements')
         for key in ('game_context','lie','lie_percent','lie_loss_percent','verified_hazards','strategy'):
@@ -973,6 +962,52 @@ class GameCoordinator:
                                     observed={key:current.get(key) for key in measurement_keys})
         return context
 
+    def refresh_solo_turn_context(self,safety,sct,rect,frame,state,context,attempts=3):
+        """Refresh only transient solo age/stability failures using new guarded frames."""
+        transient={'turn evidence stale or absent',
+                   'turn not stable across two captured frames'}
+
+        def permission(observation):
+            result=turn_permission(observation,time.perf_counter())
+            observation['permission']=result
+            return result
+
+        result=permission(context)
+        if (result['allowed'] or not set(result['reasons'])<=transient
+                or self.observer.solo_confirmed is not True
+                or context.get('source')!='solo_user_confirmed_live_hud'
+                or context.get('putt_measurements_changed')):
+            return context,result
+        if state.get('mode')=='PUTT':
+            context=self.revalidate_putt(safety,sct,rect,frame,state,context,attempts=attempts,
+                                         confirm_stability=context.get('stable_frames',0)<2)
+            return context,permission(context)
+
+        original_lie=(state.get('lie'),deepcopy(state.get('lie_percent')),
+                      deepcopy(state.get('lie_loss_percent')))
+        original_owner=(context.get('format'),context.get('players'),
+                        context.get('active_player'),context.get('ball_owner'))
+        for attempt in range(attempts):
+            safety.check()
+            captured_at=time.perf_counter()
+            fresh=self.capture(sct,rect)
+            if not _solo_static_hud_unchanged(
+                    frame,fresh,state,self.elevation_reader,self.distance_reader):
+                if attempt+1==attempts:
+                    raise RuntimeError('No game input: fresh solo HUD measurements changed or unverified')
+                safety.wait(.15)
+                continue
+            context=self.inspect_ready(safety,sct,rect,fresh,state,captured_at)
+            if (original_lie!=(state.get('lie'),state.get('lie_percent'),state.get('lie_loss_percent'))
+                    or original_owner!=(context.get('format'),context.get('players'),
+                                        context.get('active_player'),context.get('ball_owner'))):
+                raise RuntimeError('No game input: live lie or owner changed during turn refresh')
+            result=permission(context)
+            safety.check()
+            if result['allowed'] or not set(result['reasons'])<=transient:
+                break
+        return context,result
+
     def wait_for_turn(self,safety,sct,rect,timeout=300):
         started=time.perf_counter()
         report_at=started-6
@@ -985,6 +1020,8 @@ class GameCoordinator:
             state['captured_at']=captured
             frame,captured=self.refresh_turn_frame(safety,sct,rect,frame,state,captured)
             context=self.inspect_ready(safety,sct,rect,frame,state,captured)
+            context,_=self.refresh_solo_turn_context(
+                safety,sct,rect,frame,state,context)
             if turn_permission(context,time.perf_counter())['allowed']:
                 return state,frame
             if context['concession']['eligible']:
@@ -1063,7 +1100,7 @@ class GameCoordinator:
             return False
         x,y,w,h=control['rect']
         if not 0<=x<x+w<=frame.shape[1] or not 0<=y<y+h<=frame.shape[0]:
-            raise RuntimeError('Concession control is outside the captured WGT window')
+            raise RuntimeError('Concession control is outside the captured target application window')
         tx,ty=rect['left']+x+w//2,rect['top']+y+h//2
         if self.target_visible is None or not self.target_visible(safety.hwnd,tx,ty):
             raise RuntimeError('Concession control is covered by another window; no click')

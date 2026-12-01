@@ -5,7 +5,7 @@ import json,unittest
 import cv2
 import execution_engine as live
 
-ROOT=Path(r'Automation-Agent project root')
+ROOT=Path(__file__).resolve().parent
 RUN=ROOT/'automation_debug/runs/20261112_020415_9840572f'
 RECT=dict(left=37,top=46,width=1288,height=728)
 

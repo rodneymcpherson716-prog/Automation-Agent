@@ -7,7 +7,7 @@ import numpy as np
 import execution_engine as live
 from vision_engine import PowerCalibration
 
-PROJECT=Path(r'Automation-Agent project root')
+PROJECT=Path(__file__).resolve().parent
 FIXTURE=Path(__file__).with_name('bunker.png')
 if not FIXTURE.is_file():
     FIXTURE=PROJECT/'automation_debug/bunker_transition_fixture_20261110.png'

@@ -17,6 +17,7 @@ import numpy as np
 from learning_data import (automatic_record, baseline_descriptor, baseline_distance,
     compact_state, condition_features, digest, group_key, manual_record, number, verified_lie)
 from terrain_recording import atomic_json
+from runtime_compat import resolve_calibration_path
 
 ALGORITHM = 'contextual-monotone-ridge-v1'
 PROTOCOL = dict(version='session-split-v1', minimum_train=24, minimum_validation=8, minimum_audit=8,
@@ -153,7 +154,7 @@ def no_worse(a, b):
 class ShadowLearning:
     def __init__(self, root, session_id=None):
         self.root = Path(root).resolve()
-        self.folder = self.root/'wgt_calibration/learning'
+        self.folder = resolve_calibration_path(self.root, 'learning', 'memory.sqlite3').parent
         self.folder.mkdir(parents=True, exist_ok=True)
         self.session_id = session_id or 'offline-'+uuid.uuid4().hex
         self.db = sqlite3.connect(self.folder/'memory.sqlite3', timeout=5)
@@ -447,7 +448,7 @@ class ShadowLearning:
                 added += 1
             except (ValueError, KeyError, TypeError, AttributeError, IndexError, OSError) as exc:
                 issues.append(dict(path=str(path.relative_to(self.root)), reason=str(exc)))
-        for path in sorted((self.root/'wgt_calibration/manual_bunker/records').glob('*.json')):
+        for path in sorted((resolve_calibration_path(self.root, 'manual_bunker') / 'records').glob('*.json')):
             try:
                 payload = json.loads(path.read_text(encoding='utf-8-sig'))
                 if payload.get('kind') == 'manual_bunker_shot' and payload.get('measurement_verified') is not True:
@@ -464,7 +465,7 @@ class ShadowLearning:
                 issues.append(dict(path=str(path.relative_to(self.root)), reason=str(exc)))
         # Legacy calibration lacks sufficient context/provenance for this new
         # protocol. Preserve its facts in excluded memory rather than relabel it.
-        legacy = self.root/'wgt_calibration/power_observations.json'
+        legacy = resolve_calibration_path(self.root, 'power_observations.json')
         if legacy.is_file():
             try:
                 data = json.loads(legacy.read_text(encoding='utf-8-sig'))

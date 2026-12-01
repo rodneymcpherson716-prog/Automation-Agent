@@ -13,6 +13,8 @@ import re
 import time
 import uuid
 
+from runtime_compat import resolve_calibration_path
+
 
 BEFORE_FIELDS = ('club', 'club_range_yd', 'target_distance_yd', 'mode', 'lie',
                  'lie_percent', 'wind_mph', 'wind_screen_vector', 'elevation_ft')
@@ -172,7 +174,7 @@ def atomic_json(path, data):
 class ManualBunkerStore:
     def __init__(self, root, max_age=600):
         self.root = Path(root).resolve()
-        self.folder = self.root/'wgt_calibration/manual_bunker'
+        self.folder = resolve_calibration_path(self.root, 'manual_bunker')
         self.pending_path = self.folder/'pending.json'
         self.max_age = max_age
 
@@ -276,7 +278,7 @@ class ManualBunkerStore:
                       total_yd_source='carry plus roll, derived' if (
                           fields['carry_yd'] is not None and fields['roll_yd'] is not None) else None,
                       conditions_basis='observed BEFORE the manual shot; not measured at impact',
-                      power_basis='WGT Shot Stats POWER, not requested power or observed meter fraction',
+                      power_basis='POWER reported in the target application Shot Stats panel',
                       lie_percent_semantics='uninterpreted HUD percentage',
                       use_for_automatic_power=False, before=pending['before'], after=pair,
                       before_identity=before_identity, after_identity=identity,

@@ -10,6 +10,8 @@ import math
 from pathlib import Path
 import re
 
+from runtime_compat import FORMAT_LAYOUT_UNCALIBRATED, TEAM_HUD_READER_ID
+
 PLAYER='tigerwould52'
 FORMATS={'SOLO_STROKE','MATCH_PLAY','ALTERNATE_SHOT','STROKE_PLAY','BEST_BALL','SKINS'}
 MULTIPLAYER=FORMATS-{'SOLO_STROKE'}
@@ -200,12 +202,12 @@ def turn_permission(context,now,player=PLAYER,max_age=4):
         and solo_evidence.get('multiplayer_conflicts_absent') is True
     )
     if context.get('layout_verified') is not True and not solo_ready:
-        why.append('solo HUD unverified' if solo_evidence else 'WGT format/turn layout not calibrated')
+        why.append('solo HUD unverified' if solo_evidence else FORMAT_LAYOUT_UNCALIBRATED)
     if context.get('stable_frames',0)<2:
         why.append('turn not stable across two captured frames')
     if context.get('turn_state') in ('WATCHING_TEAMMATE','WATCHING_OPPONENT'):
         why.append(context['turn_state'].lower().replace('_',' ')+'; our swing is forbidden')
-    if context.get('source')=='wgt_team_hud_v1' and (
+    if context.get('source')==TEAM_HUD_READER_ID and (
             context.get('turn_state')!='OWN_READY' or context.get('ready_controls') is not True):
         why.append('our ready swing controls are not verified in the multiplayer HUD')
     fmt=context.get('format')
@@ -233,7 +235,7 @@ def turn_permission(context,now,player=PLAYER,max_age=4):
     if fmt in MULTIPLAYER and len(roster)<2:
         why.append('multiplayer roster incomplete')
     if fmt=='MATCH_PLAY' and len(roster)!=2 or fmt in ('STROKE_PLAY','SKINS') and not 2<=len(roster)<=4:
-        why.append('roster size disagrees with WGT format rules')
+        why.append('Roster size disagrees with target application format rules')
     if fmt in ('ALTERNATE_SHOT','BEST_BALL'):
         if (len(roster)!=4 or set(teams)!=set(roster) or len(set(teams.values()))!=2
                 or sorted(Counter(teams.values()).values())!=[2,2]):
@@ -299,7 +301,7 @@ def concession_decision(context,control,now,player=PLAYER,max_feet=2.0):
     if not 0<=age<=4:
         why.append('opponent evidence stale')
     if context.get('layout_verified') is not True:
-        why.append('WGT concession/turn layout not calibrated')
+        why.append('Target application concession/turn layout not calibrated')
     if context.get('stable_frames',0)<2:
         why.append('opponent putt not stable across two captured frames')
     if context.get('turn_state')=='WATCHING_TEAMMATE':

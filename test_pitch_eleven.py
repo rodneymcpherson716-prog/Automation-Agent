@@ -4,7 +4,7 @@ from unittest.mock import patch
 import cv2,numpy as np
 import execution_engine as live
 
-PROJECT=Path(r'Automation-Agent project root')
+PROJECT=Path(__file__).resolve().parent
 
 class PitchElevenTests(unittest.TestCase):
     def test_visible_eleven_yards_and_partly_overlapped_swing_circle(self):

@@ -1,6 +1,6 @@
-"""Read-only WGT shadow learner: learns from verified results, never clicks or swings.
+"""Read-only shadow learner for the target application: learns from verified results, never clicks or swings.
 
-Save beside the WGT controller. Run: python automation_shadow_learning.py --self-test
+Save beside the automation controller. Run: python automation_shadow_learning.py --self-test
 or: python automation_shadow_learning.py --report
 
 The live controller is NOT modified or activated by this module.
@@ -17,6 +17,8 @@ import math
 from pathlib import Path
 import statistics
 import unittest
+
+from runtime_compat import resolve_calibration_path
 
 
 def finite(value, minimum=None, maximum=None):
@@ -232,7 +234,7 @@ def main():
         print('OFFLINE PASS. NO GAME INPUT. NO SOURCE FILES MODIFIED.')
     elif opts.report:
         root = Path(__file__).resolve().parent
-        shots, note = load_calibration(root / 'wgt_calibration' / 'power_observations.json')
+        shots, note = load_calibration(resolve_calibration_path(root, 'power_observations.json'))
         print('SHOT DATA:', note)
         groups = defaultdict(list)
         for shot in shots:
@@ -241,7 +243,7 @@ def main():
             print('No validated groups yet; learner abstains.')
         for key, group in sorted(groups.items(), key=lambda item: -len(item[1])):
             print(f'{key[1]} {key[0]} {key[3]} ({len(group)} shots): {evaluate_group(group)}')
-        print('WIND:', wind_report(root / 'wgt_calibration' / 'wind_click_verified.jsonl'))
+        print('WIND:', wind_report(resolve_calibration_path(root, 'wind_click_verified.jsonl')))
         print('SHADOW MODE ONLY: no control or automatic wind offsets enabled.')
     else:
         parser.print_help()

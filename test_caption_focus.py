@@ -17,7 +17,7 @@ class CaptionFocusTests(unittest.TestCase):
                 patch.object(live,'atomic_caption_click') as click,patch.object(live,'mouse_up') as up:
             api.GetTitleBarInfo.side_effect=self.titlebar
             api.WindowFromPoint.return_value=10
-            live.click_wgt_titlebar(10)
+            live.click_target_titlebar(10)
             move.assert_called_once_with(160,63)
             click.assert_called_once_with(160,63)
             up.assert_called_once()
@@ -28,14 +28,14 @@ class CaptionFocusTests(unittest.TestCase):
             api.GetTitleBarInfo.side_effect=self.titlebar
             api.WindowFromPoint.return_value=20
             with self.assertRaisesRegex(RuntimeError,'covers'):
-                live.click_wgt_titlebar(10)
+                live.click_target_titlebar(10)
             send.assert_not_called()
             move.assert_not_called()
 
     def test_f9_prevents_caption_click(self):
         with patch.object(live,'key_down',return_value=True),patch.object(live,'send') as send:
             with self.assertRaises(KeyboardInterrupt):
-                live.click_wgt_titlebar(10)
+                live.click_target_titlebar(10)
             send.assert_not_called()
 
     def test_f9_during_caption_click_still_releases(self):
@@ -46,25 +46,37 @@ class CaptionFocusTests(unittest.TestCase):
             api.GetTitleBarInfo.side_effect=self.titlebar
             api.WindowFromPoint.return_value=10
             with self.assertRaises(KeyboardInterrupt):
-                live.click_wgt_titlebar(10)
+                live.click_target_titlebar(10)
             click.assert_called_once_with(160,63)
             up.assert_called_once()
 
     def test_normal_focus_request_still_has_no_caption_click(self):
         with patch.object(live,'user32') as api,patch.object(live,'key_down',return_value=False), \
-                patch.object(live,'click_wgt_titlebar') as caption:
+                patch.object(live,'click_target_titlebar') as caption:
             api.IsIconic.return_value=False
             api.GetForegroundWindow.side_effect=[20,10]
-            live.activate_wgt(10)
+            live.activate_target_window(10)
+            caption.assert_not_called()
+
+    def test_minimized_window_is_restored_before_requesting_focus(self):
+        with patch.object(live,'user32') as api,patch.object(live,'key_down',return_value=False), \
+                patch.object(live,'click_target_titlebar') as caption:
+            api.IsIconic.side_effect=[True,False]
+            api.GetForegroundWindow.side_effect=[20,10]
+            live.activate_target_window(10)
+            self.assertEqual(api.method_calls[:5], [
+                unittest.mock.call.IsIconic(10), unittest.mock.call.ShowWindowAsync(10,9),
+                unittest.mock.call.IsIconic(10), unittest.mock.call.GetForegroundWindow(),
+                unittest.mock.call.SetForegroundWindow(10)])
             caption.assert_not_called()
 
     def test_refused_focus_uses_caption_then_requires_verified_foreground(self):
         with patch.object(live,'user32') as api,patch.object(live,'key_down',return_value=False), \
-                patch.object(live,'click_wgt_titlebar') as caption, \
+                patch.object(live,'click_target_titlebar') as caption, \
                 patch.object(live.time,'perf_counter',side_effect=[0,3,4,4.1]):
             api.IsIconic.return_value=False
             api.GetForegroundWindow.side_effect=[20,10]
-            live.activate_wgt(10)
+            live.activate_target_window(10)
             caption.assert_called_once_with(10)
 
     def test_caption_press_and_release_are_one_absolute_batch(self):

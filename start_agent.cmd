@@ -3,14 +3,17 @@ setlocal
 cd /d "%~dp0"
 title Automation Execution Engine - F9 Stop
 
-if not exist "%~dp0.venv\Scripts\python.exe" (
+set "AGENT_PYTHON=%AUTOMATION_AGENT_PYTHON%"
+if not defined AGENT_PYTHON set "AGENT_PYTHON=%~dp0.venv\Scripts\python.exe"
+if not exist "%AGENT_PYTHON%" (
     echo ERROR: The Python environment is missing.
-    echo Expected: %~dp0.venv\Scripts\python.exe
-    pause
+    echo Expected: %AGENT_PYTHON%
+    echo Create .venv and install requirements.txt, or set AUTOMATION_AGENT_PYTHON.
+    if /i not "%~1"=="--check" if /i not "%~1"=="--observe" pause
     exit /b 1
 )
 
-"%~dp0.venv\Scripts\python.exe" -B -u "%~dp0execution_engine.py" %*
+"%AGENT_PYTHON%" -B -u "%~dp0execution_engine.py" %*
 set "AGENT_EXIT_CODE=%ERRORLEVEL%"
 if not "%AGENT_EXIT_CODE%"=="0" (
     echo.

@@ -10,11 +10,13 @@ import numpy as np
 import pyautogui
 import pytesseract
 
+from runtime_compat import expose_legacy_names, is_target_window
+
 
 # ============================================================
-# WGT ASSISTANT — MULTI-MONITOR CAPTURE VERSION
-# Handles WGT windows positioned on monitors with negative X/Y.
-# Reads the WGT HUD and gives shot information/recommendations.
+# AUTOMATION ASSISTANT — MULTI-MONITOR CAPTURE VERSION
+# Handles target application windows positioned on monitors with negative X/Y.
+# Reads the application HUD and gives shot information/recommendations.
 # ============================================================
 
 TESSERACT = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
@@ -29,7 +31,7 @@ pyautogui.FAILSAFE = True
 user32 = ctypes.windll.user32
 
 
-def get_wgt_window():
+def get_target_window():
     matches = []
 
     try:
@@ -41,7 +43,7 @@ def get_wgt_window():
         try:
             title = (win.title or "").strip()
 
-            if title.lower() != "wgt golf":
+            if not is_target_window(title, strip=False):
                 continue
 
             if int(win.width) < 700 or int(win.height) < 450:
@@ -60,7 +62,7 @@ def get_wgt_window():
     )
 
 
-def capture_wgt(win):
+def capture_target_window(win):
     """
     MSS correctly supports negative monitor coordinates.
     This is the important change from the previous pyautogui screenshot path.
@@ -166,7 +168,7 @@ def parse_wind(texts):
     for text in texts:
         upper = text.upper()
 
-        # Typical WGT: 11-13 MPH
+        # Typical application wind speed is 11–13 MPH.
         for match in re.finditer(
             r"(\d{1,2})\s*[-–—]\s*(\d{1,2})\s*MPH",
             upper,
@@ -274,7 +276,7 @@ def parse_elevation(texts, region):
     if magnitude is None:
         return None
 
-    # WGT uses a green directional triangle. Determine up/down by its shape.
+    # The target application uses a green directional triangle. Determine up/down by its shape.
     try:
         hsv = cv2.cvtColor(
             region,
@@ -370,7 +372,7 @@ def parse_club_name(texts):
 
 
 def read_hud(img):
-    # Broad HUD zones based on the WGT layout rather than tiny fixed boxes.
+    # Broad HUD zones based on the application layout rather than tiny fixed boxes.
     top_left = crop_norm(
         img,
         0.00, 0.035,
@@ -554,10 +556,10 @@ def main():
 
     print()
     print("=" * 70)
-    print("WGT MULTI-MONITOR ASSISTANT")
+    print("AUTOMATION MULTI-MONITOR ASSISTANT")
     print("=" * 70)
     print(
-        "Reads WGT on the secondary monitor, including negative coordinates."
+        "Reads the target application on the secondary monitor, including negative coordinates."
     )
     print("CTRL+C stops the assistant.")
     print()
@@ -567,10 +569,10 @@ def main():
 
     try:
         while True:
-            win = get_wgt_window()
+            win = get_target_window()
 
             if win is None:
-                message = "Waiting for WGT Golf..."
+                message = "Waiting for the target application..."
 
                 if message != last_output:
                     print(message)
@@ -580,9 +582,9 @@ def main():
                 continue
 
             try:
-                img = capture_wgt(win)
+                img = capture_target_window(win)
             except Exception as exc:
-                message = f"WGT capture error: {exc}"
+                message = f"Target application capture error: {exc}"
 
                 if message != last_output:
                     print(message)
@@ -647,11 +649,14 @@ def main():
 
     except KeyboardInterrupt:
         print()
-        print("WGT assistant stopped.")
+        print("Automation assistant stopped.")
 
     except pyautogui.FailSafeException:
         print()
         print("Emergency stop.")
+
+
+expose_legacy_names(globals(), 'get_target_window', 'capture_target_window')
 
 
 if __name__ == "__main__":

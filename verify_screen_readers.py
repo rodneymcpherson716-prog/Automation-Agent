@@ -3,17 +3,17 @@ import json
 from pathlib import Path
 
 import cv2
-import execution_engine as wgt
+import execution_engine as live
 from vision_engine import Session
 
 
 def main():
-    wgt.setup()
+    live.setup()
     root=Path(__file__).resolve().parent
     session=Session(root)
     def no_input(*args,**kwargs):
         raise RuntimeError('Input is forbidden in saved-screen verification')
-    wgt.send=no_input
+    live.send=no_input
     results={}
     try:
         cases={'tee':'detection_fixture_20261110.png',
@@ -26,11 +26,11 @@ def main():
                 raise RuntimeError('Missing saved MSS fixture: '+str(path))
             h,w=frame.shape[:2]
             rect=dict(left=37,top=46,width=w,height=h)
-            report=wgt.inspect_screen(frame,rect)
+            report=live.inspect_screen(frame,rect)
             report['source_kind']='saved MSS capture; no new live observation'
             report['source_file']=str(path)
             session.state(name,report)
-            session.image(name+'_annotated',wgt.detection_overlay(frame,rect,report))
+            session.image(name+'_annotated',live.detection_overlay(frame,rect,report))
             state=report['state']
             results[name]=dict(distance=state['distance'],unit=state['unit'],mode=state['mode'],
                                club=state['club_name'],club_range=state['club_range'],

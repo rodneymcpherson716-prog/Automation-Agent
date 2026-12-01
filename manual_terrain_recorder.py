@@ -61,25 +61,25 @@ def capture_pair(root, phase, countdown=8):
     folder = Path(root)/'automation_debug/manual_bunker'/uuid.uuid4().hex
     folder.mkdir(parents=True)
     with read_only_native(live):
-        print(f'{phase.upper()}: switch to your already-open WGT window; keep the HUD and Shot Stats visible.', flush=True)
+        print(f'{phase.upper()}: switch to your already-open target application window; keep the HUD and Shot Stats visible.', flush=True)
         for seconds in range(countdown, 0, -1):
             print(f'Capture in {seconds}...', flush=True)
             for _ in range(10):
                 check_stop(live)
                 time.sleep(.1)
-        hwnd = live.find_wgt()  # Finds an existing window; never starts a game.
+        hwnd = live.find_target_window()  # Finds an existing window; never starts a game.
         rect = live.rect_of(hwnd)
         if abs(rect['width']-1288) > 10 or abs(rect['height']-728) > 10:
-            raise ValueError('Use the established 1288 x 728 WGT layout; recorder will not resize it')
+            raise ValueError('Use the established 1288 x 728 target application layout. The recorder preserves window size.')
         frames = []
         with live.mss.MSS() as sct:
             for index in (1, 2):
                 check_stop(live)
                 if (live.user32.GetForegroundWindow() != hwnd or live.user32.IsIconic(hwnd)
                         or live.rect_of(hwnd) != rect):
-                    raise ValueError('WGT must remain foreground, visible and at unchanged geometry')
+                    raise ValueError('Keep the target application window in the foreground, visible, and at the same position and size')
                 for fx, fy in ((.86, .08), (.14, .96), (.88, .925), (.85, .23), (.5, .5)):
-                    if not live.point_in_wgt(hwnd, rect['left']+round(fx*rect['width']),
+                    if not live.point_in_target_window(hwnd, rect['left']+round(fx*rect['width']),
                                              rect['top']+round(fy*rect['height'])):
                         raise ValueError('Another window covers a measurement region; no capture accepted')
                 stamp = time.time()

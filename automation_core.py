@@ -165,12 +165,12 @@ def meter_outline(image):
                 continue
             left_delta=abs(a[0]-b[0])
             right_delta=abs(a[1]-b[1])
-            if left_delta>8 or right_delta>3:
+            if left_delta>8 or right_delta>max(8,.02*w):
                 continue
             # Background pixels can extend one horizontal border. Recover
             # the inner corner only when both vertical sides are visible.
-            extended=left_delta>3
-            left=max(a[0],b[0]) if extended else min(a[0],b[0])
+            extended=left_delta>3 or right_delta>3
+            left=max(a[0],b[0]) if left_delta>3 else min(a[0],b[0])
             vertical=neutral[a[2]:b[2]+1,max(0,left-1):left+2]
             if (vertical>0).any(axis=1).mean()<.55:
                 continue
@@ -311,6 +311,16 @@ class AccuracyTracker:
         return False
 
 
+def allows_minimum_putt_power(state):
+    lock = state.get('target_hole_link') or {}
+    return (state.get('mode') == 'PUTT' and state.get('putt') is True
+            and state.get('unit') == state.get('club_unit') == 'ft'
+            and state.get('club_name') == 'PUTTER' and state.get('lie') == 'GREEN'
+            and 0 < (state.get('distance') or 0) <= 2.5
+            and 0 < (state.get('club_range') or 0) <= 30
+            and lock.get('source') == 'visible_lock_beside_target')
+
+
 def plan_power(state, for_selection=False):
     # This generic ratio must never be an executable bunker fallback.
     if is_bunker_state(state):
@@ -326,7 +336,9 @@ def plan_power(state, for_selection=False):
     # No special 100% rule for first strokes (par-3s and resumed putts exist).
     ratio = distance/club
     if ratio < .025 and not for_selection:
-        raise ValueError('Selected range too large for a controlled short stroke')
+        if not allows_minimum_putt_power(state):
+            raise ValueError('Selected range too large for a controlled short stroke')
+        ratio = .025
     # Baseline only: actual carry/roll depends on lie, green speed and slope.
     return min(.99, ratio)
 

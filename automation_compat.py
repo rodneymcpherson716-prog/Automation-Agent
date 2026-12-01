@@ -21,6 +21,7 @@ import mss
 import numpy as np
 import pyautogui
 import pytesseract
+from runtime_compat import PUTT_READER_MODULE_ID, TARGET_WINDOW_TITLE
 
 
 ROOT = Path(__file__).resolve().parent
@@ -100,7 +101,7 @@ def window():
                 buf = ctypes.create_unicode_buffer(n + 1)
                 USER32.GetWindowTextW(hwnd, buf, n + 1)
 
-                if "wgt golf" in buf.value.lower():
+                if TARGET_WINDOW_TITLE.lower() in buf.value.lower():
                     found.append(hwnd)
 
         return True
@@ -117,7 +118,7 @@ def geometry(hwnd):
         hwnd, ctypes.byref(r)
     ):
         raise RuntimeError(
-            "Could not read WGT window."
+            "Could not read the target application window."
         )
 
     area = {
@@ -129,7 +130,7 @@ def geometry(hwnd):
 
     if area["width"] < 600 or area["height"] < 400:
         raise RuntimeError(
-            "WGT window is too small."
+            "The target application window is too small."
         )
 
     return area
@@ -144,7 +145,7 @@ def guard(hwnd):
         or window() != hwnd
     ):
         raise RuntimeError(
-            "WGT lost focus; no more actions."
+            "The target application lost focus. Input stopped."
         )
 
 
@@ -1554,7 +1555,7 @@ def auto_prepare_club_and_swing(hwnd, rect, sct, state):
 
     if not full_on_hud():
         raise RuntimeError(
-            "FULL not verified in WGT HUD. "
+            "FULL could not be verified in the application HUD. "
             "No swing attempted."
         )
 
@@ -1771,7 +1772,7 @@ def main():
         return
 
     print(
-        "WGT TIGERWOULD52 - ONE SUPERVISED SHOT"
+        "AUTOMATION CONTROLLER - TIGERWOULD52 - ONE SUPERVISED SHOT"
     )
 
     print(
@@ -1781,7 +1782,7 @@ def main():
     )
 
     print(
-        "Open WGT on Monitor 2 and activate it."
+        "Open the target application on Monitor 2 and activate it."
     )
 
     try:
@@ -1821,7 +1822,7 @@ def main():
             rect = geometry(hwnd)
 
             print(
-                "WGT active. Verifying player, "
+                "Target application active. Verifying player, "
                 "hole, and shot..."
             )
 
@@ -1940,7 +1941,7 @@ def main():
         release_mouse()
 
         print(
-            "WGT CONTROLLER CLOSED"
+            "AUTOMATION CONTROLLER CLOSED"
         )
 
 
@@ -2344,7 +2345,7 @@ def main():
 
     if _CLOCK_SECONDS:
         print(
-            "Internal timer only. Actual WGT countdown "
+            "Internal timer only. The application’s countdown "
             "and active turn are not verified.",
             flush=True
         )
@@ -2371,7 +2372,7 @@ def read_shot(frame, hole=None):
     if hole is not None:
         raise RuntimeError(
             f"Hole mismatch: expected {expected_hole}, "
-            f"WGT shows {hole}. No swing."
+            f"The target application shows {hole}. Swing skipped."
         )
 
     return None
@@ -2431,7 +2432,7 @@ def main():
 
         print(
             f"FAST MODE: Hole {hole}, shot {shot}. "
-            "WGT hole verification enabled."
+            "Application hole verification enabled."
         )
 
     return _previous_fast_main()
@@ -2460,14 +2461,14 @@ def read_target(frame):
     if value is not None:
         if abs(float(value) - _target_backup_v15) > 3:
             raise RuntimeError(
-                f"Target mismatch: WGT {value} yd versus "
+                f"Target mismatch: application shows {value} yd versus "
                 f"entered {_target_backup_v15:g} yd. No swing."
             )
         return result
 
     if not _target_backup_logged_v15:
         print(
-            f"WGT target unreadable; using confirmed "
+            f"Target distance unreadable; using confirmed "
             f"{_target_backup_v15:g} YARDS.",
             flush=True
         )
@@ -2498,7 +2499,7 @@ def main():
             return
 
         answer = input(
-            f"Confirm WGT displays {yards:g} YARDS, "
+            f"Confirm the target application displays {yards:g} YARDS, "
             "not feet [yes/no]: "
         ).strip().lower()
 
@@ -2562,7 +2563,7 @@ def auto_prepare_club_and_swing(hwnd, rect, sct, state):
     import importlib.util
 
     spec = importlib.util.spec_from_file_location(
-        "wgt_putt_reader_v16", reader
+        PUTT_READER_MODULE_ID, reader
     )
 
     module = importlib.util.module_from_spec(spec)

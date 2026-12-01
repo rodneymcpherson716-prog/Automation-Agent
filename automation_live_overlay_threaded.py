@@ -11,6 +11,8 @@ import numpy as np
 import pyautogui
 import pytesseract
 
+from runtime_compat import expose_legacy_names, is_target_window
+
 
 TESSERACT = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 pytesseract.pytesseract.tesseract_cmd = TESSERACT
@@ -21,7 +23,7 @@ SCAN_DELAY = 0.8
 pyautogui.FAILSAFE = True
 
 
-def get_wgt_window():
+def get_target_window():
     matches = []
 
     try:
@@ -30,7 +32,7 @@ def get_wgt_window():
                 title = (win.title or "").strip()
 
                 if (
-                    title.lower() == "wgt golf"
+                    is_target_window(title, strip=False)
                     and int(win.width) >= 700
                     and int(win.height) >= 450
                 ):
@@ -49,7 +51,7 @@ def get_wgt_window():
     )
 
 
-def capture_wgt(win, sct):
+def capture_target_window(win, sct):
     monitor = {
         "left": int(win.left),
         "top": int(win.top),
@@ -226,10 +228,10 @@ def calculate_full_shot(distance_ft, elevation_ft):
     )
 
 
-class WGTOverlay:
+class TargetOverlay:
     def __init__(self):
         self.root = tk.Tk()
-        self.root.title("WGT Assistant")
+        self.root.title("Automation Assistant")
         self.root.attributes("-topmost", True)
         self.root.geometry("420x340+50+50")
         self.root.configure(bg="#151515")
@@ -242,7 +244,7 @@ class WGTOverlay:
         self.stop_event = threading.Event()
 
         self.title = self.label(
-            "WGT ASSISTANT",
+            "AUTOMATION ASSISTANT",
             18,
             True,
         )
@@ -342,17 +344,17 @@ class WGTOverlay:
         try:
             with mss.MSS() as sct:
                 while not self.stop_event.is_set():
-                    win = get_wgt_window()
+                    win = get_target_window()
 
                     if win is None:
                         self.result_queue.put({
-                            "status": "Waiting for WGT Golf...",
+                            "status": "Waiting for the target application...",
                         })
                         time.sleep(1.0)
                         continue
 
                     try:
-                        img = capture_wgt(
+                        img = capture_target_window(
                             win,
                             sct,
                         )
@@ -576,10 +578,13 @@ class WGTOverlay:
         self.root.mainloop()
 
 
+expose_legacy_names(globals(), 'get_target_window', 'capture_target_window', 'TargetOverlay')
+
+
 if __name__ == "__main__":
     if not os.path.exists(TESSERACT):
         raise FileNotFoundError(
             f"Tesseract not found: {TESSERACT}"
         )
 
-    WGTOverlay().run()
+    TargetOverlay().run()

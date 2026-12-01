@@ -12,8 +12,9 @@ import numpy as np
 import vision_engine as obs
 import execution_engine as live
 from automation_core import detect_meter, meter_rect, yellow_power, green_front
+from runtime_compat import resolve_calibration_path
 
-FIXTURES=Path(r'Automation-Agent project root')
+FIXTURES=Path(__file__).resolve().parent
 LIVE_FIXTURE=Path(__file__).with_name('live_detection_fixture.png')
 if not LIVE_FIXTURE.is_file():
     LIVE_FIXTURE=FIXTURES/'automation_debug/detection_fixture_20261110.png'
@@ -137,6 +138,17 @@ class CurrentScreenTests(unittest.TestCase):
                 sign=live.find_distance_sign(frame)
                 self.assertIsNotNone(sign)
                 self.assertEqual(live.read_sign_distance(frame,sign),live.Distance(11.,'yd'))
+
+    def test_compact_tee_badge_marks_282_yards_and_abstains_without_the_unit(self):
+        badge_path = Path(__file__).resolve().parent / 'fixtures' / 'compact_tee_badge.png'
+        badge = cv2.imread(str(badge_path))
+        self.assertIsNotNone(badge)
+        height, width = badge.shape[:2]
+        sign = (0, 0, width, height)
+        self.assertEqual(live.read_sign_distance(badge, sign), live.Distance(282, 'yd'))
+        hidden_unit = badge.copy()
+        hidden_unit[8:24, 43:58] = badge[22, 50]
+        self.assertIsNone(live.read_sign_distance(hidden_unit, sign))
 
     def test_unit_glyph_fallback_rejects_uniform_and_missing_labels(self):
         self.assertIsNone(obs.unit_from_glyphs(np.zeros((16,18,3),np.uint8),61))
@@ -368,10 +380,10 @@ class EvidenceTests(unittest.TestCase):
 
     def test_capture_failure_still_saves_stop_result_without_input(self):
         with tempfile.TemporaryDirectory() as folder,patch.object(live,'ROOT',Path(folder)), \
-                patch.object(live,'RECORD',FIXTURES/'wgt_calibration/last_manual_stroke.json'), \
+                patch.object(live,'RECORD',resolve_calibration_path(FIXTURES, 'last_manual_stroke.json')), \
                 patch.object(live,'CALIBRATION',FIXTURES/'automation_accuracy.json'), \
                 patch.object(live,'setup'),patch.object(live.pytesseract,'get_tesseract_version',return_value='5'), \
-                patch.object(live,'find_wgt',return_value=10), \
+                patch.object(live,'find_target_window',return_value=10), \
                 patch.object(live,'rect_of',return_value=dict(left=0,top=0,width=1288,height=728)), \
                 patch.object(live,'capture',side_effect=OSError('MSS capture failed')), \
                 patch.object(live,'send') as send,redirect_stdout(io.StringIO()):

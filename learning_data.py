@@ -5,11 +5,12 @@ import json
 import math
 
 from environmental_evidence import observe_wind_trigger
+from runtime_compat import BASELINE_MODEL_ID
 
 PLAYER = 'tigerwould52'
 LIES = {'TEE', 'FAIRWAY', 'ROUGH', 'HEAVY ROUGH', 'BUNKER', 'GREEN', 'FRINGE'}
 MODES = {'FULL', 'CHIP', 'PITCH', 'PUTT', 'FLOP', 'PUNCH'}
-BASELINE_VERSION = 'wgt-range-conditions-forward-v1'
+BASELINE_VERSION = BASELINE_MODEL_ID
 
 
 def number(x, low=-math.inf, high=math.inf):

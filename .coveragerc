@@ -1,0 +1,20 @@
+[run]
+branch = True
+source =
+    agent
+    caddie
+    database
+    exceptions
+    telemetry
+    vision
+    execution_engine
+    main
+    shot_capture
+    shot_store
+    vision_engine
+omit =
+    */test_*.py
+
+[report]
+show_missing = True
+skip_covered = True

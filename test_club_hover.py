@@ -7,7 +7,7 @@ import execution_engine as live
 from automation_core import meter_rect
 from vision_engine import PowerCalibration
 
-ROOT=Path(r'Automation-Agent project root')
+ROOT=Path(__file__).resolve().parent
 RUN=ROOT/'automation_debug/runs/20261112_015125_4dcc7340'
 RECT=dict(left=37,top=46,width=1288,height=728)
 
@@ -41,7 +41,7 @@ class ClubHoverTests(unittest.TestCase):
         move.assert_not_called()
 
     def test_f9_or_focus_abort_prevents_pointer_move(self):
-        for error in (KeyboardInterrupt('F9'),RuntimeError('WGT lost focus')):
+        for error in (KeyboardInterrupt('F9'),RuntimeError('Target application lost focus')):
             with self.subTest(error=str(error)):
                 safety=Mock();safety.check.side_effect=error
                 with patch.object(live,'move_to') as move:

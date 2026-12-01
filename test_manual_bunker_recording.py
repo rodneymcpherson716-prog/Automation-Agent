@@ -1,4 +1,4 @@
-"""Manual recording regressions: saved images/synthetic captures, never WGT input."""
+"""Manual recording regressions: saved images/synthetic captures, never live application input."""
 from contextlib import redirect_stdout
 from copy import deepcopy
 import ast
@@ -9,6 +9,7 @@ import re
 from pathlib import Path
 import tempfile
 import unittest
+from fixture_support import historical_fixture
 from unittest.mock import Mock, patch
 
 import cv2
@@ -20,6 +21,7 @@ from terrain_recording import (ManualBunkerStore, atomic_json, parse_stat_row,
                                   read_manual_stats_patch, strict_agreement)
 from vision_engine import PowerCalibration
 from learning_data import solo_owner
+from runtime_compat import LEGACY_SHOT_STATS_HEADER, resolve_calibration_path
 
 ROOT = Path(__file__).resolve().parent
 
@@ -27,7 +29,7 @@ ROOT = Path(__file__).resolve().parent
 def snapshot(root, token, stamp, shot=4, stats=None, **state_changes):
     path = Path(root)/'automation_debug/manual_bunker/synthetic'/f'{token}.png'
     path.parent.mkdir(parents=True, exist_ok=True)
-    cv2.imwrite(str(path), np.zeros((8, 8, 3), np.uint8))  # Synthetic evidence, never a WGT measurement.
+    cv2.imwrite(str(path), np.zeros((8, 8, 3), np.uint8))  # Synthetic evidence, never a measurement from the target application.
     state = dict(player=True, hole=10, shot=shot, mode='FULL', distance=16., unit='yd',
                  distance_source='floating_target', club_name='LW', club_range=52., club_unit='yd',
                  elevation_ft=4., wind=dict(low_mph=13, high_mph=15, mean_mph=14,
@@ -83,7 +85,7 @@ class ManualStoreTests(unittest.TestCase):
         saved = self.store.folder/'records'/(pending['id'] + '.json')
         self.assertEqual(json.loads(saved.read_text()), result)
         self.assertIsNone(self.store.pending())
-        self.assertFalse((self.root/'wgt_calibration/power_observations.json').exists())
+        self.assertFalse((resolve_calibration_path(self.root, 'power_observations.json')).exists())
 
     def test_carry_does_not_come_from_target_or_26_percent_reference(self):
         for capture in self.after:
@@ -319,7 +321,7 @@ class ManualStatsTests(unittest.TestCase):
         self.assertIsNone(parse_stat_row('POWER', ['POWER']*2, ['26% 9']*2))
 
     def test_optional_spin_apex_and_failed_roll_do_not_erase_carry(self):
-        responses = [ ['WGT SHOT STATS']*2, ['CARRY']*2, ['0.83 YDS']*2,
+        responses = [ [LEGACY_SHOT_STATS_HEADER]*2, ['CARRY']*2, ['0.83 YDS']*2,
                       ['ROLL']*2, ['unreadable'], ['POWER']*2, ['26%']*2 ]
         result = read_manual_stats_patch(np.zeros((121, 205, 3), np.uint8), Mock(side_effect=responses))
         self.assertEqual(result['values'], dict(carry_yd=.83, roll_yd=None, power_percent=26))
@@ -345,8 +347,8 @@ class ManualRecorderBoundaryTests(unittest.TestCase):
         rect = dict(left=29, top=48, width=frame.shape[1], height=frame.shape[0])
         with tempfile.TemporaryDirectory() as folder, patch.object(live, 'setup'), \
                 patch.object(live, 'GAME', None), patch.object(live, 'user32') as native, \
-                patch.object(live, 'key_down', return_value=False), patch.object(live, 'find_wgt', return_value=10), \
-                patch.object(live, 'rect_of', return_value=rect), patch.object(live, 'point_in_wgt', return_value=True), \
+                patch.object(live, 'key_down', return_value=False), patch.object(live, 'find_target_window', return_value=10), \
+                patch.object(live, 'rect_of', return_value=rect), patch.object(live, 'point_in_target_window', return_value=True), \
                 patch.object(live, 'capture', side_effect=lambda *args: frame.copy()) as capture, \
                 patch.object(cli.time, 'sleep'), redirect_stdout(io.StringIO()):
             native.GetForegroundWindow.return_value = 10
@@ -375,7 +377,7 @@ class ManualRecorderBoundaryTests(unittest.TestCase):
                     patch('builtins.input', side_effect=['1', 'SOLO', '2', 'ONE', 'Q']), \
                     patch('terrain_recording.time.time', return_value=122), redirect_stdout(output):
                 self.assertEqual(cli.main([]), 0)
-            records = list((Path(folder)/'wgt_calibration/manual_bunker/records').glob('*.json'))
+            records = list((resolve_calibration_path(Path(folder), 'manual_bunker/records')).glob('*.json'))
             self.assertEqual(len(records), 1)
             self.assertTrue(json.loads(records[0].read_text())['measurement_verified'])
             self.assertIn('RESULT: VERIFIED', output.getvalue())
@@ -401,8 +403,8 @@ class ManualRecorderBoundaryTests(unittest.TestCase):
             rect = dict(left=0, top=0, width=900 if failure == 'geometry' else 1288, height=728)
             with tempfile.TemporaryDirectory() as folder, patch.object(live, 'setup'), \
                     patch.object(live, 'user32') as native, patch.object(live, 'key_down', return_value=False), \
-                    patch.object(live, 'find_wgt', return_value=10), patch.object(live, 'rect_of', return_value=rect), \
-                    patch.object(live, 'point_in_wgt', return_value=failure != 'covered'), \
+                    patch.object(live, 'find_target_window', return_value=10), patch.object(live, 'rect_of', return_value=rect), \
+                    patch.object(live, 'point_in_target_window', return_value=failure != 'covered'), \
                     patch.object(live, 'capture') as capture, redirect_stdout(io.StringIO()):
                 native.GetForegroundWindow.return_value = 99 if failure == 'foreground' else 10
                 native.IsIconic.return_value = False
@@ -430,7 +432,7 @@ class ManualRecorderBoundaryTests(unittest.TestCase):
         self.assertIs(holder.user32, native)
 
     def test_dependency_check_does_not_query_windows_or_capture(self):
-        with patch.object(live, 'setup') as setup, patch.object(live, 'find_wgt') as find, \
+        with patch.object(live, 'setup') as setup, patch.object(live, 'find_target_window') as find, \
                 patch.object(cli, 'capture_pair') as capture, redirect_stdout(io.StringIO()):
             self.assertEqual(cli.main(['--check']), 0)
         setup.assert_not_called()
@@ -447,7 +449,7 @@ class ManualRecorderBoundaryTests(unittest.TestCase):
 
     def test_recording_sources_never_call_control_or_game_launch_functions(self):
         tree = ast.parse((ROOT/'manual_terrain_recorder.py').read_text(encoding='utf-8'))
-        forbidden = {'send', 'move_to', 'mouse_up', 'activate_wgt', 'run_hole', 'run_round',
+        forbidden = {'send', 'move_to', 'mouse_up', 'activate_target_window', 'run_hole', 'run_round',
                      'drag_swing', 'accuracy_click', 'press', 'release', 'Popen', 'startfile', 'system'}
         names = {node.func.attr if isinstance(node.func, ast.Attribute) else node.func.id
                  for node in ast.walk(tree) if isinstance(node, ast.Call)
@@ -471,9 +473,10 @@ class ManualRecorderBoundaryTests(unittest.TestCase):
     def test_reference_unchanged_and_historical_calibration_preserved_with_verified_appends(self):
         backup = ROOT/'repair_backups/bunker_model_20261113'
         reference = 'bunker_reference_manual.json'
-        self.assertEqual((ROOT/'wgt_calibration'/reference).read_bytes(), (backup/reference).read_bytes())
+        self.assertEqual(historical_fixture(resolve_calibration_path(ROOT, reference)).read_bytes(),
+                         historical_fixture(backup/reference).read_bytes())
         original = json.loads((backup/'power_observations.json').read_text(encoding='utf-8-sig'))
-        current = json.loads((ROOT/'wgt_calibration/power_observations.json').read_text(encoding='utf-8-sig'))
+        current = json.loads((resolve_calibration_path(ROOT, 'power_observations.json')).read_text(encoding='utf-8-sig'))
         self.assert_historical_calibration_preserved(original, current)
         # A live controller may append real shots. Each append must bind to its
         # saved result; merely setting verified=True cannot bypass this check.

@@ -29,7 +29,7 @@ import numpy as np
 import pytesseract
 
 from automation_core import (AccuracyTracker, Distance, StrokeReference, TransitionTracker,
-                      complete_text, consensus, detect_meter, green_front,
+                      allows_minimum_putt_power, complete_text, consensus, detect_meter, green_front,
                       meter_rect, parse_distance, parse_shot, plan_power,
                       state_signature, yellow_power, resolve_target_distance)
 from vision_engine import MotionEvidence, PowerCalibration, Session, read_conditions, elevation_arrow, read_stats_patch, unit_from_glyphs, visible_hole_lock, quick_putt_badge, read_putter_range, read_inch_elevation
@@ -39,14 +39,22 @@ from game_state import GamePolicy
 from terrain_handler import BUNKER_BLOCK_REASON, bunker_calibration_plan, is_bunker_state
 from automation_learning import ShadowLearning
 from shot_capture import build_shot_capture
+from learning_data import solo_owner
 from vision_engine import read_locked_short_putt_distance
 from vision.regions import hud_crop, selected_region
 from vision.ball_spin import read_ball_spin
+from vision.putt_evidence import analyze_putt, load_profile as load_putt_profile
 from agent.shot_pipeline import ShotTiming, build_plan, execute_stroke
+from runtime_compat import (
+    CAPTION_ACTIVATION_EVENT, FOCUS_LOST, OBSERVER_THREAD_NAME, STOP_MONITOR_THREAD_NAME,
+    diagnostic_text, expose_legacy_names, is_target_window, resolve_calibration_path,
+    resolve_runtime_data_path,
+)
 
 ROOT = Path(__file__).resolve().parent
 DEBUG = ROOT/'automation_debug'
-RECORD = ROOT/'wgt_calibration/last_manual_stroke.json'
+RECORD = resolve_calibration_path(ROOT, 'last_manual_stroke.json')
+POWER_OBSERVATIONS = resolve_calibration_path(ROOT, 'power_observations.json')
 CALIBRATION = ROOT/'automation_accuracy.json'
 SWING_TEMPLATE = ROOT/'swing_button.png'
 PLAYER = 'tigerwould52'
@@ -175,7 +183,7 @@ class ShotObserver:
         self.last_report={}
 
     def start(self):
-        self.thread=threading.Thread(target=self._watch,name='WGT-MSS-observer',daemon=True)
+        self.thread=threading.Thread(target=self._watch,name=OBSERVER_THREAD_NAME,daemon=True)
         self.thread.start()
 
     def arm(self):
@@ -255,12 +263,14 @@ class TITLEBARINFO(ctypes.Structure):
 
 def setup():
     if user32 is None:
-        raise RuntimeError('Live WGT controller requires Windows')
+        raise RuntimeError('The live controller requires Windows')
     user32.SendInput.argtypes = [wt.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
     user32.SendInput.restype = wt.UINT
     user32.GetForegroundWindow.restype = wt.HWND
     user32.SetForegroundWindow.argtypes=[wt.HWND]
     user32.SetForegroundWindow.restype=wt.BOOL
+    user32.ShowWindowAsync.argtypes=[wt.HWND,ctypes.c_int]
+    user32.ShowWindowAsync.restype=wt.BOOL
     user32.GetTitleBarInfo.argtypes=[wt.HWND,ctypes.POINTER(TITLEBARINFO)]
     user32.GetTitleBarInfo.restype=wt.BOOL
     user32.WindowFromPoint.argtypes=[wt.POINT]
@@ -365,30 +375,30 @@ def move_to(x, y):
         raise RuntimeError(f'Pointer was clipped: requested {(x,y)}, observed {actual}')
 
 
-def find_wgt():
+def find_target_window(*, include_minimized=False):
     found = []
     callback_type = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
     def visit(hwnd, unused):
-        if user32.IsWindowVisible(hwnd) and not user32.IsIconic(hwnd):
+        if user32.IsWindowVisible(hwnd) and (include_minimized or not user32.IsIconic(hwnd)):
             length = user32.GetWindowTextLengthW(hwnd)
             title = ctypes.create_unicode_buffer(length+1)
             user32.GetWindowTextW(hwnd, title, length+1)
-            if title.value.strip().lower() == 'wgt golf':
+            if is_target_window(title.value):
                 found.append(hwnd)
         return True
     user32.EnumWindows(callback_type(visit), 0)
     if len(found) != 1:
-        raise RuntimeError(f'Expected exactly one visible WGT Golf window; found {len(found)}')
+        raise RuntimeError(f'Expected exactly one visible target application window. Found {len(found)}')
     return found[0]
 
 
 def rect_of(hwnd):
     r = wt.RECT()
     if not user32.GetWindowRect(hwnd, ctypes.byref(r)):
-        raise RuntimeError('Cannot read WGT window geometry')
+        raise RuntimeError('Cannot read the target application window geometry')
     result = dict(left=r.left, top=r.top, width=r.right-r.left, height=r.bottom-r.top)
     if result['width'] < 650 or result['height'] < 440:
-        raise RuntimeError('WGT window is too small for verified input')
+        raise RuntimeError('Target application window is too small for verified input')
     return result
 
 
@@ -410,7 +420,7 @@ def display_id(hwnd):
     return None
 
 
-def point_in_wgt(hwnd,x,y):
+def point_in_target_window(hwnd,x,y):
     """Read-only hit test for new high-level input boundaries."""
     target=user32.WindowFromPoint(wt.POINT(x,y))
     if not target:
@@ -437,29 +447,29 @@ def atomic_caption_click(x,y):
         raise OSError(ctypes.get_last_error(),'Windows rejected atomic caption click')
 
 
-def click_wgt_titlebar(hwnd):
+def click_target_titlebar(hwnd):
     """Activate only a native, visible, uncovered caption; never the course."""
     if key_down(F9):
         raise KeyboardInterrupt('F9 emergency stop')
     if key_down(1):
-        raise RuntimeError('Left button already held; cannot activate WGT safely')
+        raise RuntimeError('The left button is already held. Activation cannot proceed safely')
     bounds=rect_of(hwnd)
     info=TITLEBARINFO(cbSize=ctypes.sizeof(TITLEBARINFO))
     if not user32.GetTitleBarInfo(hwnd,ctypes.byref(info)) or info.rgstate[0]&(1|0x8000|0x10000):
-        raise RuntimeError('Visible WGT title bar not verified; no activation click')
+        raise RuntimeError('Target application title bar visibility could not be verified. Activation click skipped')
     r=info.rcTitleBar
     if not (r.right-r.left>350 and 10<=r.bottom-r.top<=64
             and bounds['left']<=r.left<r.right<=bounds['left']+bounds['width']
             and bounds['top']<=r.top<r.bottom<=bounds['top']+min(80,.15*bounds['height'])):
-        raise RuntimeError('WGT caption geometry not verified; no activation click')
+        raise RuntimeError('Target application title bar geometry could not be verified. Activation click skipped')
     x,y=r.left+120,(r.top+r.bottom)//2
     if user32.WindowFromPoint(wt.POINT(x,y))!=hwnd:
-        raise RuntimeError('Another window covers the WGT title bar; no activation click')
+        raise RuntimeError('Another window covers the target application title bar. Activation click skipped')
     move_to(x,y)
     if key_down(F9):
         raise KeyboardInterrupt('F9 emergency stop')
     if user32.WindowFromPoint(wt.POINT(x,y))!=hwnd or rect_of(hwnd)!=bounds:
-        raise RuntimeError('WGT caption changed before activation; no click')
+        raise RuntimeError('Target application title bar changed before activation. Click skipped')
     try:
         atomic_caption_click(x,y)
         if key_down(F9):
@@ -467,17 +477,24 @@ def click_wgt_titlebar(hwnd):
     finally:
         mouse_up()
     if rect_of(hwnd)!=bounds:
-        raise RuntimeError('WGT window geometry changed during activation; no swing')
+        raise RuntimeError('Target application window geometry changed during activation. Swing skipped')
     if DIAGNOSTICS:
-        DIAGNOSTICS.event('wgt_titlebar_activation',x=x,y=y)
+        DIAGNOSTICS.event(CAPTION_ACTIVATION_EVENT,x=x,y=y)
 
 
-def activate_wgt(hwnd):
+def activate_target_window(hwnd):
     """Raise the target application, falling back to one verified native caption click."""
     if key_down(F9):
         raise KeyboardInterrupt('F9 emergency stop')
     if user32.IsIconic(hwnd):
-        raise RuntimeError('WGT is minimized; foreground input cannot be verified')
+        user32.ShowWindowAsync(hwnd, 9)  # SW_RESTORE
+        end=time.perf_counter()+2.
+        while user32.IsIconic(hwnd):
+            if key_down(F9):
+                raise KeyboardInterrupt('F9 emergency stop')
+            if time.perf_counter()>=end:
+                raise RuntimeError('The target application could not be restored')
+            time.sleep(.005)
     if user32.GetForegroundWindow()!=hwnd:
         user32.SetForegroundWindow(hwnd)
     end=time.perf_counter()+2.
@@ -487,7 +504,7 @@ def activate_wgt(hwnd):
         if user32.GetForegroundWindow()==hwnd:
             return
         time.sleep(.005)
-    click_wgt_titlebar(hwnd)
+    click_target_titlebar(hwnd)
     end=time.perf_counter()+2.
     while time.perf_counter()<end:
         if key_down(F9):
@@ -495,7 +512,7 @@ def activate_wgt(hwnd):
         if user32.GetForegroundWindow()==hwnd:
             return
         time.sleep(.005)
-    raise RuntimeError('Windows did not give WGT foreground focus after caption activation; no swing sent')
+    raise RuntimeError('Windows did not give the target application focus after title bar activation. Swing skipped')
 
 
 class Safety:
@@ -526,10 +543,10 @@ class Safety:
         if self.stopped.is_set():
             raise KeyboardInterrupt(self.reason)
         if user32.GetForegroundWindow() != self.hwnd or user32.IsIconic(self.hwnd):
-            self.abort('WGT lost focus')
+            self.abort(FOCUS_LOST)
             raise RuntimeError(self.reason)
         if rect_of(self.hwnd) != self.rect:
-            self.abort('WGT moved or resized')
+            self.abort('Target application window moved or resized')
             raise RuntimeError(self.reason)
 
     def _watch(self):
@@ -542,7 +559,7 @@ class Safety:
 
     def start(self):
         self.check()
-        self.thread = threading.Thread(target=self._watch, name='WGT-F9-stop', daemon=True)
+        self.thread = threading.Thread(target=self._watch, name=STOP_MONITOR_THREAD_NAME, daemon=True)
         self.thread.start()
 
     def press(self):
@@ -873,10 +890,13 @@ def reread_putt_badge(frame,sign):
         return None
     x,y,w,h=detected
     old_x,old_y,old_w,old_h=sign
-    if max(abs(x-old_x),abs(y-old_y),abs(x+w-old_x-old_w),abs(y+h-old_y-old_h))>1:
+    if max(abs(x-old_x),abs(y-old_y),abs(x+w-old_x-old_w),abs(y+h-old_y-old_h))>3:
         return None
     hole_distance=read_hole_hud_distance(frame) if visible_hole_lock(frame,detected) else None
     if hole_distance and hole_distance.unit=='ft' and 1<=hole_distance.value<=5:
+        segmented=read_stippled_locked_putt(frame,detected,hole_distance.value,ocr_text)
+        if segmented is not None:
+            return segmented
         distance=read_locked_short_putt_distance(frame,detected,hole_distance.value,ocr_text)
         if distance is not None:
             elevation=read_conditions(frame,detected,ocr_variants,crop,numeric_reader=read_segmented_distance,
@@ -885,15 +905,19 @@ def reread_putt_badge(frame,sign):
         result=quick_putt_badge(frame,detected,ocr_text)
         return result if result and abs(result['distance']-hole_distance.value)<=.5 else None
     result=quick_putt_badge(frame,detected,ocr_text)
-    if result is None and hole_distance and hole_distance.unit=='ft':
+    if hole_distance and hole_distance.unit=='ft' and (result is None or abs(result['distance']-hole_distance.value)>.5):
         result=read_stippled_locked_putt(frame,detected,hole_distance.value,ocr_text)
     return result
 
 
 def reread_elevation(frame,sign):
     detected=find_distance_sign(frame)
-    if detected is None or detected[:3]!=tuple(sign[:3]) or abs(detected[3]-sign[3])>1:
+    if (detected is None or detected[:3]!=tuple(sign[:3])
+            or abs(detected[3]-sign[3])>max(1,round(.15*sign[3]))):
         return None
+    # A transient background edge can shorten the detected bottom. Read the
+    # whole matching badge so the current unit and arrow are not cut off.
+    detected=(*detected[:3],max(detected[3],sign[3]))
     inches=read_inch_elevation(frame,detected,ocr_text)
     if inches is not None:
         return inches
@@ -993,7 +1017,7 @@ def shot_state(frame, conditions=True, target_source=None):
     timestamp=time.time() if report else None
     if report:
         report.shot_stage('observation_started',timestamp=timestamp,observation_source='live_ui')
-    region = selected_region('distance')
+    region = selected_region('distance', frame)
     sign = (find_distance_sign(frame, region) if region else None) or find_distance_sign(frame)
     yards_text=[]
     elevation_text=[]
@@ -1080,8 +1104,8 @@ def shot_state(frame, conditions=True, target_source=None):
         else:
             hole_distance=read_hole_hud_distance(frame)
     lock=visible_hole_lock(frame,sign) if mode in ('PUTT','CHIP','PITCH') else None
-    short_locked=(mode=='PUTT' and lock and hole_distance and hole_distance.unit=='ft'
-                  and 1<=hole_distance.value<=5 and target_source!='verified_hole_hud')
+    locked_putt=(mode=='PUTT' and lock and hole_distance and hole_distance.unit=='ft')
+    short_locked=(locked_putt and 1<=hole_distance.value<=5 and target_source!='verified_hole_hud')
     short_distance=(read_locked_short_putt_distance(frame,sign,hole_distance.value,ocr_text)
                     if short_locked else None)
     badge=None
@@ -1089,7 +1113,9 @@ def shot_state(frame, conditions=True, target_source=None):
         distance=Distance(short_distance,'ft')
     else:
         badge=quick_putt_badge(frame,sign,ocr_text,elevation_text=elevation_text if report else None)
-        if badge is None and mode=='PUTT' and lock and hole_distance and hole_distance.unit=='ft':
+        if badge is not None and locked_putt and abs(badge['distance']-hole_distance.value)>.5:
+            badge=None
+        if badge is None and locked_putt:
             badge=read_stippled_locked_putt(frame,sign,hole_distance.value,ocr_text)
         if badge:
             distance=Distance(badge['distance'],'ft')
@@ -1097,7 +1123,7 @@ def shot_state(frame, conditions=True, target_source=None):
             distance,yards_text=capture_ocr_text(read_sign_distance,frame,sign)
         else:
             distance=read_sign_distance(frame,sign)
-        if (short_locked and distance and (distance.unit!='ft' or abs(distance.value-hole_distance.value)>.5)):
+        if locked_putt and distance and (distance.unit!='ft' or abs(distance.value-hole_distance.value)>.5):
             distance=None
     hud=GAME.observer.read_hud(frame) if GAME is not None else None
     right_texts = ocr_variants(crop(frame, (.830,.058,.984,.104)), modes=(6,)) if hud is None else []
@@ -1398,6 +1424,12 @@ def stable_state(safety, sct, rect, timeout=30.0, expected=None):
                        'Saved automation_debug/next_shot_not_ready.png; no new swing')
 
 
+def _reacquisition_timeout(expected_next, practice_shot_seconds):
+    if practice_shot_seconds:
+        return practice_shot_seconds
+    return 45.0 if expected_next else 30.0
+
+
 def park_on_meter(safety, rect):
     """Leave hover menus without pressing, scrolling or dragging anywhere."""
     safety.check()
@@ -1428,7 +1460,7 @@ def select_club(safety, sct, rect, state, frame):
             return False
         power=requested(s)
         if (s['mode']=='PUTT' and s['unit']=='ft' and s.get('target_hole_link')
-                and target<=2.5 and .025<=power<=high):
+                and target<=2.5 and power<=high and (power>=.025 or allows_minimum_putt_power(s))):
             return True  # Use the verified selected putter for a tap-in.
         # The preferred window is not a hard ceiling. A verified driver is
         # usable near full power, including a clipped full-power lay-up when
@@ -1512,7 +1544,7 @@ def select_club(safety, sct, rect, state, frame):
                 # A tap-in may be below the preferred power window even on
                 # the verified shortest range. Accept it only above the same
                 # hard minimum that guards execution; never invent a range.
-                if requested(new)>=.025:
+                if requested(new)>=.025 or allows_minimum_putt_power(new):
                     return new,frame
                 raise RuntimeError('Shortest verified club range still requires power below the controlled minimum')
             if boundary_tried:
@@ -1635,6 +1667,7 @@ def wait_until_next(safety, sct, rect, before, timeout=90, observer=None):
     started = time.perf_counter()
     completion_count = 0
     scorecard_count = 0
+    holed_out_count = 0
     while time.perf_counter()-started < timeout:
         safety.wait(.35)
         captured_at=time.perf_counter()
@@ -1643,6 +1676,7 @@ def wait_until_next(safety, sct, rect, before, timeout=90, observer=None):
         panel = ' '.join(ocr_variants(crop(frame, (.18,.16,.88,.88)), modes=(11,), scale=2))
         safety.check()
         completion_count = completion_count+1 if complete_text(panel) else 0
+        holed_out_count = holed_out_count+1 if re.search(r'\bHOLED\s+OUT\b', panel, re.I) else 0
         card=None
         if not completion_count and observer is not None:
             from round_manager import scorecard
@@ -1661,7 +1695,11 @@ def wait_until_next(safety, sct, rect, before, timeout=90, observer=None):
             if observer and not (report.get('scene_motion_observed') or report.get('moving_ball_candidate_tracked')):
                 raise RuntimeError('Completion text appeared without observed shot motion; stopped unverified')
             diagnostic_state('completion_verified',dict(text=panel,scorecard=card,motion=report,hole=before.get('hole')),frame)
-            return 'complete', dict(complete=True,motion=report,hole=before.get('hole'),scorecard=card)
+            after = dict(complete=True,motion=report,hole=before.get('hole'),scorecard=card)
+            if (holed_out_count >= 2 and before.get('mode') == 'PUTT' and observer
+                    and not report.get('capture_error') and solo_owner(before)):
+                after['putt_completion_evidence'] = 'repeated_holed_out'
+            return 'complete', after
         if card is not None:
             continue  # A result modal has no live distance/club HUD to OCR.
         state = shot_state(frame,conditions=GAME is not None)
@@ -1674,6 +1712,9 @@ def wait_until_next(safety, sct, rect, before, timeout=90, observer=None):
             if GAME.completed:
                 diagnostic_state('hole_complete_after_verified_concession',context,frame)
                 return 'complete',dict(complete=True,source='verified concession plus repeated completion text')
+        if context is not None:
+            context,_=GAME.refresh_solo_turn_context(
+                safety,sct,rect,frame,state,context)
         diagnostic_state(f'post_shot_read_{time.time_ns()}',state,frame)
         safety.check()
         # Verify that the prior stroke completed independently of whether the
@@ -1730,14 +1771,36 @@ def shot_parameters(state):
                 club=state.get('club_name'))
 
 
+def collect_putt_evidence(observer, frame, before, after, outcome):
+    """Record diagnostics after the observer joins and the stroke is verified."""
+    if before.get('mode') != 'PUTT' or not solo_owner(before):
+        return
+    profile = resolve_calibration_path(ROOT, 'putt_evidence.json')
+    if not profile.is_file() or not after or (after.get('motion') or {}).get('capture_error'):
+        return
+    if observer.thread is not None and observer.thread.is_alive():
+        return
+    verified_miss = (outcome == 'next' and solo_owner(after)
+                     and after.get('hole') == before.get('hole')
+                     and after.get('shot') == before['shot'] + 1
+                     and after.get('movement_verification') == 'video motion plus stable stroke/HUD advance')
+    try:
+        frames = sorted(dict(observer.early_frames + list(observer.frames)[-8:]).items())
+        after.update(analyze_putt(frame, frames, load_putt_profile(profile),
+                                  verified_miss=verified_miss))
+    except (OSError, KeyError, TypeError, ValueError, cv2.error) as exc:
+        if DIAGNOSTICS:
+            DIAGNOSTICS.event('putt_evidence_unavailable', reason=str(exc))
+
+
 def run_hole(safety, sct, rect, reference, max_shots=15, one_shot=False, *, bunker_trial=None,
-             bunker_reference=None):
+             bunker_reference=None, expected_start=None):
     if GAME is None:
         raise RuntimeError('Verified game/turn coordinator is required before live play')
     if bunker_trial is not None and not one_shot:
         raise ValueError('Bunker calibration is limited to a single stroke')
     number=0
-    expected_next = dict(zip(('hole','shot'),bunker_trial)) if bunker_trial is not None else None
+    expected_next = dict(zip(('hole','shot'),bunker_trial)) if bunker_trial is not None else expected_start
     verified_practice_transition = False
     while max_shots==0 or number<max_shots:
         number+=1
@@ -1748,11 +1811,15 @@ def run_hole(safety, sct, rect, reference, max_shots=15, one_shot=False, *, bunk
             GAME.wait_for_turn(safety,sct,rect)
         if GAME.completed:
             return 'complete'
+        shot_id = DIAGNOSTICS.shot_id(number) if DIAGNOSTICS else None
+        if DIAGNOSTICS:
+            DIAGNOSTICS.event('shot_attempt_started', shot_id=shot_id)
         timing = ShotTiming()
         # The prior transition was verified, but a new HUD may need time to
         # settle. Re-read it without guessing or repeating the previous shot.
+        practice_seconds=getattr(GAME.observer,'practice_shot_seconds',0)
         state, frame = stable_state(safety, sct, rect,
-                                    timeout=45.0 if expected_next else 30.0,
+                                    timeout=_reacquisition_timeout(expected_next,practice_seconds),
                                     expected=expected_next)
         timing.record('detection', timing.started)
         timing.require_decision_budget()
@@ -1777,10 +1844,11 @@ def run_hole(safety, sct, rect, reference, max_shots=15, one_shot=False, *, bunk
                 estimate=dict(power=None,automatic_swing_allowed=False,error=str(exc))
             diagnostic_state(f'shot_{number:02d}_bunker_blocked',dict(state=state,plan=estimate),frame)
             if DIAGNOSTICS:
-                DIAGNOSTICS.event('bunker_swing_blocked',state=state,plan=estimate)
+                DIAGNOSTICS.event('bunker_swing_blocked',shot_id=shot_id,state=state,plan=estimate,
+                                  reason=BUNKER_BLOCK_REASON)
                 shadow=learning_event('begin_shot',DIAGNOSTICS.shot_id(number),state,estimate,POWER_MODEL)
                 if shadow:
-                    DIAGNOSTICS.event('shadow_recommendation',shot=number,prediction=shadow)
+                    DIAGNOSTICS.event('shadow_recommendation',shot=number,shot_id=shot_id,prediction=shadow)
             raise RuntimeError(BUNKER_BLOCK_REASON)
         if bunker_trial is None:
             previous_state = state
@@ -1803,7 +1871,7 @@ def run_hole(safety, sct, rect, reference, max_shots=15, one_shot=False, *, bunk
         power=plan['power']
         diagnostic_state(f'shot_{number:02d}_plan',dict(state=state,plan=plan),frame)
         if DIAGNOSTICS:
-            DIAGNOSTICS.event('shot_planned',shot=number,state=state,plan=plan)
+            DIAGNOSTICS.event('shot_planned',shot=number,shot_id=shot_id,state=state,plan=plan)
             DIAGNOSTICS.shot_stage('shot_parameters_calculated',**planned_parameters,
                                    power_pct=100*power if power is not None else None,
                                    spin_indicator=state.get('spin_indicator'),spin_advice=plan.get('spin_advice'))
@@ -1812,7 +1880,7 @@ def run_hole(safety, sct, rect, reference, max_shots=15, one_shot=False, *, bunk
         if DIAGNOSTICS:
             shadow=learning_event('begin_shot',DIAGNOSTICS.shot_id(number),state,plan,POWER_MODEL)
             if shadow:
-                DIAGNOSTICS.event('shadow_recommendation',shot=number,prediction=shadow)
+                DIAGNOSTICS.event('shadow_recommendation',shot=number,shot_id=shot_id,prediction=shadow)
                 selected=shadow['recommendation'].get('selected')
                 print('SHADOW ONLY recommendation: '+json.dumps(selected or shadow['recommendation'].get('abstentions')),
                       flush=True)
@@ -1850,6 +1918,8 @@ def run_hole(safety, sct, rect, reference, max_shots=15, one_shot=False, *, bunk
                 timing.before_swing()
                 if DIAGNOSTICS:
                     DIAGNOSTICS.shot_stage('swing_initiated',label='SHOT_EXECUTION',
+                                           shot_id=shot_id,stroke=captured_before.get('shot'),
+                                           mode=captured_before.get('mode'),
                                            **execution_parameters,aim_angle=0.,
                                            power_pct=100*power,retry_count=0,measurements_match_plan=True)
                 actual = execute_stroke(safety, sct, rect, reference, meter, power, drag_swing, accuracy_click, timing)
@@ -1868,13 +1938,15 @@ def run_hole(safety, sct, rect, reference, max_shots=15, one_shot=False, *, bunk
                     accuracy_trace=accuracy_trace))
                 DIAGNOSTICS.flush_meters(number)
                 DIAGNOSTICS.flush_console()
-                DIAGNOSTICS.event('accuracy_input_sent',shot=number,power=actual,
-                                  observed_power_pct=100*actual)
+                DIAGNOSTICS.event('accuracy_input_sent',shot=number,shot_id=shot_id,power=actual,
+                                  observed_power_pct=100*actual,retry_count=0,
+                                  duration_seconds=plan['performance'].get('stage_seconds', {}).get('execution'))
             wait_limit=300 if state.get('game_context',{}).get('format') not in (None,'SOLO_STROKE') else 90
             outcome, after = wait_until_next(safety, sct, rect, state,observer=observer,timeout=wait_limit)
             if DIAGNOSTICS:
                 DIAGNOSTICS.shot_stage('post_shot_state_detected',hole=captured_before.get('hole'),
-                                       shot=captured_before.get('shot'),outcome=outcome,
+                                       shot=captured_before.get('shot'),stroke=captured_before.get('shot'),
+                                       shot_id=shot_id,outcome=outcome,
                                        next_hole=(after or {}).get('hole'),next_shot=(after or {}).get('shot'))
         finally:
             if observer:
@@ -1882,13 +1954,17 @@ def run_hole(safety, sct, rect, reference, max_shots=15, one_shot=False, *, bunk
                 observer.save(number)
             if DIAGNOSTICS:
                 DIAGNOSTICS.flush_meters(number)
+        if observer is not None:
+            collect_putt_evidence(observer, frame, captured_before, after, outcome)
         shot_capture=None
         if DIAGNOSTICS:
             shot_capture=build_shot_capture(DIAGNOSTICS.shot_id(number),captured_before,after,
                                             actual,plan,accuracy_trace,outcome)
             DIAGNOSTICS.save_shot_capture(number,shot_capture)
-            DIAGNOSTICS.event('new_shot_capture',shot=number,complete=shot_capture['complete'],
-                              missing=shot_capture['missing'])
+            DIAGNOSTICS.event('new_shot_capture',shot=number,shot_id=shot_id,
+                              complete=shot_capture['complete'],missing=shot_capture['missing'],
+                              result_attributed=shot_capture['verification']['result_belongs_to_tigerwould52'],
+                              remaining_distance=shot_capture['result']['final_position']['distance_to_hole'])
         log = dict(attempt=number, before=captured_before, observed_power=actual, outcome=outcome,
                    after=after, accuracy_trace=accuracy_trace, shot_capture=shot_capture)
         if bunker_trial is not None:
@@ -1906,7 +1982,7 @@ def run_hole(safety, sct, rect, reference, max_shots=15, one_shot=False, *, bunk
                 if (after_context.get('stats_owner')==PLAYER and after_context.get('confidence',{}).get('stats_owner',0)>=.85
                         or after_context.get('format')=='SOLO_STROKE' and after_context.get('players')==[PLAYER]):
                     state.get('game_context',{})['verified_stats_owner']=PLAYER
-                POWER_MODEL.record(ROOT/'wgt_calibration/power_observations.json',state,after['fresh_stats'],actual,
+                POWER_MODEL.record(POWER_OBSERVATIONS,state,after['fresh_stats'],actual,
                                    DIAGNOSTICS.shot_id(number))
             learning_event('finish_shot',DIAGNOSTICS.shot_id(number),captured_before,after,actual,plan,
                            evidence=dict(session_path=str(DIAGNOSTICS.path),
@@ -1927,8 +2003,31 @@ def run_hole(safety, sct, rect, reference, max_shots=15, one_shot=False, *, bunk
     raise RuntimeError(f'Shot cap ({max_shots}) reached; hole completion not observed')
 
 
+def _read_only_turn_recheck(game, safety, sct, rect, state):
+    """Run the guarded live turn check without advancing to any input action."""
+    try:
+        context = game.require_turn(safety, sct, rect, state)
+    except RuntimeError as exc:
+        prefix = 'No game input: '
+        if not str(exc).startswith(prefix):
+            raise
+        context = state.get('game_context')
+        permission = (context or {}).get('permission') or {}
+        return dict(allowed=False, reasons=permission.get('reasons') or [str(exc)[len(prefix):]],
+                    context=context)
+    permission = context.get('permission') or {}
+    return dict(allowed=permission.get('allowed') is True,
+                reasons=permission.get('reasons', []), context=context)
+
+
+def _practice_shot_clock_seconds(configured, solo_confirmed):
+    if configured is not None:
+        return configured
+    return 90 if solo_confirmed else 0
+
+
 def main(argv=None):
-    global DIAGNOSTICS,POWER_MODEL,GAME,LEARNING
+    global DIAGNOSTICS, POWER_MODEL, GAME, LEARNING, POWER_OBSERVATIONS
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--check', action='store_true', help='dependencies/calibration only; no capture or input')
@@ -1939,11 +2038,11 @@ def main(argv=None):
     parser.add_argument('--max-shots', type=int, default=15)
     parser.add_argument('--max-seconds',type=int,default=900)
     parser.add_argument('--holes',type=int,default=1,help='verified single-player holes to play, 1..9')
-    parser.add_argument('--activate',action='store_true',help='raise WGT; verified title-bar click if Windows refuses focus')
+    parser.add_argument('--activate',action='store_true',help='raise the target application; verified title-bar click if Windows refuses focus')
     parser.add_argument('--solo-confirmed',action='store_true',
                         help='explicitly declare this run is a single-player game; still requires live player and swing verification')
-    parser.add_argument('--practice-shot-clock',type=int,choices=(0,60,90),default=0,
-                        help='simulate a 60- or 90-second clock in confirmed solo play, including OCR and the complete stroke')
+    parser.add_argument('--practice-shot-clock',type=int,choices=(0,60,90),default=None,
+                        help='confirmed solo defaults to 90 seconds; use 60 to shorten or 0 to disable the practice clock')
     parser.add_argument('--resume-scorecard-hole',type=int,choices=range(1,19),default=None,
                         help='resume from the scorecard of this completed solo hole; holes counts the remaining holes')
     parser.add_argument('--resume-intro-hole',type=int,choices=range(1,19),default=None,
@@ -1955,6 +2054,8 @@ def main(argv=None):
     parser.add_argument('--bunker-reference',type=Path,
                         help='use a matching recorded recovery to size a single bunker layup')
     args = parser.parse_args(argv)
+    args.practice_shot_clock=_practice_shot_clock_seconds(
+        args.practice_shot_clock,args.solo_confirmed)
     if args.bunker_calibration is not None and (not args.one_shot or not args.solo_confirmed
             or not 1<=args.bunker_calibration[0]<=18 or args.bunker_calibration[1]<1):
         parser.error('bunker-calibration requires --one-shot --solo-confirmed and a valid hole and stroke')
@@ -1989,7 +2090,7 @@ def main(argv=None):
             sys.stdout=ConsoleLog(original_out,DIAGNOSTICS)
             sys.stderr=ConsoleLog(original_err,DIAGNOSTICS)
             print('Automatic diagnostics:',DIAGNOSTICS.path,flush=True)
-        policy=GamePolicy.load(ROOT/'wgt_calibration/game_policy.json',override=args.concede_feet)
+        policy=GamePolicy.load(resolve_calibration_path(ROOT, 'game_policy.json'),override=args.concede_feet)
         if not args.check:
             def team_ready(frame):
                 h,w=frame.shape[:2]
@@ -1999,25 +2100,34 @@ def main(argv=None):
                               ready_reader=team_ready,solo_confirmed=args.solo_confirmed,
                               practice_shot_seconds=args.practice_shot_clock),
                                  capture,shot_state,move_to,DIAGNOSTICS,
-                                 target_visible=point_in_wgt,policy=policy,
-                                 attempt_store=ROOT/'wgt_calibration/concession_pending.json',
+                                 target_visible=point_in_target_window,policy=policy,
+                                 attempt_store=resolve_calibration_path(ROOT, 'concession_pending.json'),
                                  putt_reader=reread_putt_badge,
                                  read_state_from_source=lambda frame,source:shot_state(frame,target_source=source),
                                  elevation_reader=reread_elevation,
                                  distance_reader=lambda frame,sign:read_sign_distance(frame,sign)
                                      if find_distance_sign(frame)==tuple(sign or ()) else None)
-        reference = StrokeReference.from_data(json.loads(RECORD.read_text(encoding='utf-8')))
+        pytesseract.get_tesseract_version()
+        reference = None
+        if not args.observe:
+            if not RECORD.is_file():
+                raise RuntimeError(
+                    f'Manual stroke calibration is missing at {RECORD}. '
+                    'Run python -m vision.calibration.stroke with the game open, then retry --check.'
+                )
+            reference = StrokeReference.from_data(json.loads(RECORD.read_text(encoding='utf-8')))
         calibration = json.loads(CALIBRATION.read_text(encoding='utf-8'))
         fraction = float(calibration['accuracy_x_fraction'])
         if not math.isfinite(fraction) or not .25 < fraction < .90:
             raise ValueError('Invalid saved accuracy calibration')
-        pytesseract.get_tesseract_version()
-        POWER_MODEL=PowerCalibration.load(ROOT/'wgt_calibration/power_observations.json',ROOT/'wgt_shot_logs/shots.csv')
-        print('WGT one-hole controller | F9 emergency stop | aim/camera unchanged', flush=True)
+        POWER_OBSERVATIONS = resolve_calibration_path(ROOT, 'power_observations.json')
+        POWER_MODEL=PowerCalibration.load(POWER_OBSERVATIONS,resolve_runtime_data_path(ROOT, 'shots.csv'))
+        print('Automation one-hole controller | F9 emergency stop | aim/camera unchanged', flush=True)
         print('Supported verified modes: '+', '.join(SUPPORTED_SHOT_MODES),flush=True)
         print(f'Opponent-putt concession threshold: {policy.concession_max_feet:g} FT (0 disables)',flush=True)
-        print(f'Saved stroke: {reference.width}x{reference.height}, meter anchor={reference.anchor}, '
-              f'drag={reference.drag_seconds:.2f}s, accuracy interval={reference.accuracy_delay:.2f}s', flush=True)
+        if reference is not None:
+            print(f'Saved stroke: {reference.width}x{reference.height}, meter anchor={reference.anchor}, '
+                  f'drag={reference.drag_seconds:.2f}s, accuracy interval={reference.accuracy_delay:.2f}s', flush=True)
         if args.check:
             print('DEPENDENCIES AND RECORDING CHECK PASSED. No live-game test performed.', flush=True)
             profile=ContextObserver(ROOT,policy=policy)
@@ -2041,7 +2151,7 @@ def main(argv=None):
                 print('Persistent learning: SHADOW ONLY; live decisions and bunker block unchanged.',flush=True)
             except Exception as exc:
                 print('SHADOW LEARNING startup unavailable: '+str(exc),flush=True)
-            print('Activate the existing WGT Golf window. No aim or camera controls will be used.', flush=True)
+            print('Activate the existing target application window. No aim or camera controls will be used.', flush=True)
             for n in range(args.countdown,0,-1):
                 if key_down(F9):
                     raise KeyboardInterrupt('F9 emergency stop')
@@ -2051,12 +2161,16 @@ def main(argv=None):
                     if key_down(F9):
                         raise KeyboardInterrupt('F9 emergency stop')
                     time.sleep(.1)
-        hwnd = find_wgt()
-        if args.activate and not args.observe:
-            activate_wgt(hwnd)
-        rect = rect_of(hwnd)
-        DIAGNOSTICS.screen_id=display_id(hwnd)
+        should_activate = args.activate and not args.observe
+        hwnd = find_target_window(include_minimized=True) if should_activate else find_target_window()
         with mss.MSS() as sct:
+            if should_activate:
+                activate_target_window(hwnd)
+            rect = rect_of(hwnd)
+            if not args.observe:
+                safety = Safety(hwnd, rect)
+                safety.start()
+            DIAGNOSTICS.screen_id=display_id(hwnd)
             diagnostic_state('initial_geometry',dict(rect=rect,foreground=(user32.GetForegroundWindow()==hwnd),
                                                     args=vars(args)),capture(sct,rect))
             if args.observe:
@@ -2081,6 +2195,24 @@ def main(argv=None):
                 detection=dict(readings=readings,stable=detections_agree(*readings),input_sent=False)
                 diagnostic_state('detection_report',detection)
                 diagnostic_state('observation',state,frame)
+                turn_recheck=None
+                if args.solo_confirmed:
+                    if user32.GetForegroundWindow()!=hwnd or user32.IsIconic(hwnd):
+                        turn_recheck=dict(allowed=False,
+                            reasons=['Target application is not foreground; live turn recheck skipped'])
+                    else:
+                        safety=Safety(hwnd,rect)
+                        safety.start()
+                        try:
+                            turn_recheck=_read_only_turn_recheck(GAME,safety,sct,rect,state)
+                        finally:
+                            safety.close()
+                        context=turn_recheck.pop('context',None)
+                        if context is not None:
+                            state['game_context']=context
+                            diagnostic_state('turn_recheck',context)
+                    print('LIVE TURN RECHECK: '+('READY' if turn_recheck['allowed'] else
+                          'BLOCKED: '+', '.join(turn_recheck['reasons'])),flush=True)
                 DIAGNOSTICS.image('hud_wind',crop(frame,(.06,.05,.13,.105)))
                 DIAGNOSTICS.image('hud_club',crop(frame,(.01,.925,.18,.998)))
                 if state.get('sign'):
@@ -2088,41 +2220,48 @@ def main(argv=None):
                     DIAGNOSTICS.image('hud_distance_elevation',frame[y:y+h,x:x+w])
                 print(json.dumps(dict(state=state,detection_checks=readings[-1]['checks'],
                                      stable=detection['stable'],swing_button_window=readings[-1]['swing_button_window'],
-                                     meter=readings[-1]['meter']), indent=2), flush=True)
-                print('OBSERVE ONLY. No input sent; verify that WGT was unobstructed.', flush=True)
+                                     meter=readings[-1]['meter'],turn_recheck=turn_recheck), indent=2), flush=True)
+                print('OBSERVE ONLY. No input sent; verify that the target application was unobstructed.', flush=True)
                 status='observed_only'
                 final_data=dict(input_sent=False,state=state,detection_checks=readings[-1]['checks'],
-                                detections_stable=detection['stable'])
-                return 0 if detection['stable'] else 2
-            safety = Safety(hwnd, rect)
+                                detections_stable=detection['stable'],turn_recheck=turn_recheck)
+                return 0 if detection['stable'] and (
+                    turn_recheck is None or turn_recheck['allowed']) else 2
             safety.deadline=time.perf_counter()+args.max_seconds if args.max_seconds else None
-            safety.start()
+            safety.check()
             with clicklock_disabled():
+                expected_start = None
                 if args.resume_scorecard_hole is not None:
                     from round_manager import continue_to_tee
-                    continue_to_tee(sys.modules[__name__],safety,sct,rect,args.resume_scorecard_hole)
+                    tee = continue_to_tee(sys.modules[__name__],safety,sct,rect,args.resume_scorecard_hole)
+                    expected_start = dict(hole=tee['hole'], shot=tee['shot'])
                 if args.resume_intro_hole is not None:
                     from round_manager import await_tee
-                    await_tee(sys.modules[__name__],safety,sct,rect,args.resume_intro_hole,require_intro=True)
+                    tee = await_tee(sys.modules[__name__],safety,sct,rect,args.resume_intro_hole,require_intro=True)
+                    expected_start = dict(hole=tee['hole'], shot=tee['shot'])
                 if args.holes>1:
                     from round_manager import run_round
-                    final_data=run_round(sys.modules[__name__],safety,sct,rect,reference,args.holes,args.max_shots)
+                    final_data=run_round(sys.modules[__name__],safety,sct,rect,reference,args.holes,
+                                         args.max_shots,expected_start=expected_start)
                     status='round_completion_verified'
                 else:
                     options={'bunker_trial':args.bunker_calibration} if args.bunker_calibration is not None else {}
                     if args.bunker_reference is not None:
                         options['bunker_reference']=json.loads(args.bunker_reference.read_text(encoding='utf-8'))
-                    result=run_hole(safety, sct, rect, reference, args.max_shots, args.one_shot,**options)
+                    result=run_hole(safety, sct, rect, reference, args.max_shots, args.one_shot,
+                                    expected_start=expected_start, **options)
                     status='hole_completion_verified' if result=='complete' else 'one_shot_verified'
                     final_data=dict(outcome=result)
         return 0
     except KeyboardInterrupt as exc:
-        final_data=dict(reason=str(exc))
-        print(f'STOPPED: {exc}', flush=True)
+        final_data=dict(reason=diagnostic_text(str(exc)))
+        print('STOPPED:', final_data['reason'], flush=True)
         return 130
     except Exception as exc:
-        final_data=dict(reason=str(exc),traceback=traceback.format_exc())
-        print(f'STOPPED: {exc}. Hole completion has not been verified.', flush=True)
+        final_data=dict(reason=diagnostic_text(str(exc)),traceback=traceback.format_exc())
+        print(f"STOPPED: {final_data['reason']}", flush=True)
+        if not (args.check or args.observe):
+            print('Hole completion has not been verified.', flush=True)
         return 1
     finally:
         try:
@@ -2154,6 +2293,10 @@ def main(argv=None):
                 DIAGNOSTICS=None
         POWER_MODEL=None
         GAME=None
+
+
+expose_legacy_names(globals(), 'find_target_window', 'point_in_target_window',
+                    'click_target_titlebar', 'activate_target_window')
 
 
 if __name__ == '__main__':

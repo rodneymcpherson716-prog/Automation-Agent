@@ -6,17 +6,20 @@ import io
 import json
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import cv2
 import numpy as np
 
 import automation_core as core
 import execution_engine as live
+from fixture_support import TEST_STROKE, historical_fixture
+from runtime_compat import resolve_calibration_path
 
 ROOT = Path(__file__).resolve().parent
-FIXTURES = ROOT if (ROOT/'automation_debug/v48_before_shot_1.png').is_file() else Path(r'Automation-Agent project root')
+FIXTURES = ROOT
 live.SWING_TEMPLATE = FIXTURES/'swing_button.png'
 live.CALIBRATION = FIXTURES/'automation_accuracy.json'
 
@@ -54,7 +57,11 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(core.parse_shot('1ST SHOT'), 1)
 
     def test_saved_recording_is_two_cycles_not_distance_calibration(self):
-        data = json.loads((FIXTURES/'wgt_calibration/last_manual_stroke.json').read_text())
+        path = historical_fixture(
+            resolve_calibration_path(FIXTURES, 'last_manual_stroke.json'),
+            sha256='0e9bd69e31b46b24146e7f7124155b713b04df79ab6c4560195b78f6c706c3ed',
+        )
+        data = json.loads(path.read_text())
         ref = core.StrokeReference.from_data(data)
         self.assertAlmostEqual(ref.anchor[0], .708851)
         self.assertAlmostEqual(ref.pull, .34478)
@@ -182,7 +189,7 @@ class CoreTests(unittest.TestCase):
 
     def test_real_saved_green_return_starts_at_released_yellow_edge(self):
         image = cv2.imread(str(FIXTURES/'automation_debug/green_return_review.png'))
-        # Existing producer writes 25 tiles of 850x60 (wgt_before_green_fix_v2).
+        # The existing producer writes 25 tiles of 850x60.
         self.assertEqual(image.shape[:2],(1500,850))
         first = image[:60]
         meter = core.detect_meter(first)
@@ -292,19 +299,46 @@ class RuntimeTests(unittest.TestCase):
 
     def test_check_mode_sends_no_input(self):
         output=io.StringIO()
-        with patch.object(live,'setup'),patch.object(live,'RECORD',FIXTURES/'wgt_calibration/last_manual_stroke.json'), \
+        with patch.object(live,'setup'),patch.object(live,'RECORD',TEST_STROKE), \
                 patch.object(live.pytesseract,'get_tesseract_version',return_value='5'), \
                 patch.object(live,'send') as send,patch.object(live,'capture') as capture, \
-                patch.object(live,'find_wgt') as find,redirect_stdout(output):
+                patch.object(live,'find_target_window') as find,redirect_stdout(output):
             result=live.main(['--check'])
             self.assertEqual(result,0,output.getvalue())
             send.assert_not_called()
             capture.assert_not_called()
             find.assert_not_called()
 
+    def test_missing_manual_recording_still_allows_passive_window_detection(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        with patch.object(live, 'ROOT', root), patch.object(live, 'RECORD', root / 'missing.json'), \
+                patch.object(live, 'setup'), patch.object(live.pytesseract, 'get_tesseract_version'), \
+                patch.object(live, 'send') as send, patch.object(live, 'capture') as capture, \
+                patch.object(live, 'find_target_window', side_effect=RuntimeError('Window unavailable')) as find, \
+                redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(live.main(['--observe']), 1)
+        find.assert_called_once_with()
+        send.assert_not_called()
+        capture.assert_not_called()
+        self.assertIn('Window unavailable', output.getvalue())
+
+    def test_read_only_turn_recheck_preserves_a_blocked_permission(self):
+        context={'permission':dict(allowed=False,reasons=['turn not stable across two captured frames'])}
+        game=Mock()
+        game.require_turn.side_effect=RuntimeError(
+            'No game input: turn not stable across two captured frames')
+        with patch.object(live,'send') as send,patch.object(live,'move_to') as move:
+            result=live._read_only_turn_recheck(
+                game,Mock(),None,{},dict(game_context=context))
+        self.assertFalse(result['allowed'])
+        self.assertEqual(result['reasons'],context['permission']['reasons'])
+        game.require_turn.assert_called_once()
+        send.assert_not_called()
+        move.assert_not_called()
+
     def test_capture_error_during_drag_always_releases(self):
         from unittest.mock import Mock
-        ref = core.StrokeReference.from_data(json.loads((FIXTURES/'wgt_calibration/last_manual_stroke.json').read_text()))
+        ref = core.StrokeReference.from_data(json.loads(TEST_STROKE.read_text()))
         safety = Mock()
         meter = core.Meter(73, 580, 950, 767,1056,535)
         rect = dict(left=0,top=0,width=1288,height=728)
@@ -316,7 +350,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_short_putt_uses_normal_start_then_fine_meter_steps(self):
         from unittest.mock import Mock
-        ref = core.StrokeReference.from_data(json.loads((FIXTURES/'wgt_calibration/last_manual_stroke.json').read_text()))
+        ref = core.StrokeReference.from_data(json.loads(TEST_STROKE.read_text()))
         safety = Mock()
         meter = core.Meter(73, 580, 950, 767,1056,535)
         rect = dict(left=0,top=0,width=1288,height=728)
@@ -332,7 +366,7 @@ class RuntimeTests(unittest.TestCase):
         from unittest.mock import Mock
         safety = Mock()
         safety.wait.side_effect = KeyboardInterrupt('F9')
-        ref = core.StrokeReference.from_data(json.loads((FIXTURES/'wgt_calibration/last_manual_stroke.json').read_text()))
+        ref = core.StrokeReference.from_data(json.loads(TEST_STROKE.read_text()))
         with patch.object(live,'capture',return_value=band()), patch.object(live,'green_front',return_value=700), \
                 patch.object(core.AccuracyTracker,'update',return_value=True), patch.object(live,'DEBUG',ROOT), \
                 patch.object(Path,'write_text'), patch.object(cv2,'imwrite'):

@@ -5,6 +5,7 @@ from itertools import product
 from pathlib import Path
 import tempfile
 import unittest
+from fixture_support import historical_fixture
 from unittest.mock import Mock, patch
 
 import cv2
@@ -16,6 +17,7 @@ from automation_core import plan_power
 from game_state import combine_context, parse_context
 from vision_engine import PowerCalibration
 import execution_engine as live
+from runtime_compat import resolve_calibration_path
 
 ROOT = Path(__file__).resolve().parent
 
@@ -190,8 +192,8 @@ class BunkerPowerTests(unittest.TestCase):
 
     def test_diagnostic_output_cannot_mutate_state_or_manual_reference(self):
         s = state()
-        reference = json.loads((ROOT/'wgt_calibration/bunker_reference_manual.json').read_text(
-            encoding='utf-8-sig'))
+        path = historical_fixture(resolve_calibration_path(ROOT, 'bunker_reference_manual.json'))
+        reference = json.loads(path.read_text(encoding='utf-8-sig'))
         before = deepcopy(reference)
         p = bunker_power_estimate(s, reference)
         p['contextual_reference']['reported_facts']['lie_percent'][0] = 1
@@ -223,10 +225,10 @@ class BunkerPowerTests(unittest.TestCase):
         self.assertAlmostEqual(p['estimated_power'], (12+4/3)/52)
 
     def test_manual_reference_is_read_only_context_not_a_carry_or_a_fit(self):
-        path = ROOT/'wgt_calibration/bunker_reference_manual.json'
+        path = historical_fixture(resolve_calibration_path(ROOT, 'bunker_reference_manual.json'))
         original = path.read_bytes()
         ref = json.loads(original.decode('utf-8-sig'))
-        model = PowerCalibration.load(ROOT/'wgt_calibration/power_observations.json')
+        model = PowerCalibration.load(resolve_calibration_path(ROOT, 'power_observations.json'))
         for distance in (8, 16, 32):
             p = model.plan(state(distance=distance, elevation_ft=4, wind=dict(
                 mean_mph=14, low_mph=13, high_mph=15, screen_dx=0, screen_dy=1)))
@@ -242,7 +244,7 @@ class BunkerPowerTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), original)
 
     def test_zero_verified_bunker_records_and_old_lw_rows_cannot_fit_sand(self):
-        model = PowerCalibration.load(ROOT/'wgt_calibration/power_observations.json')
+        model = PowerCalibration.load(resolve_calibration_path(ROOT, 'power_observations.json'))
         self.assertEqual(sum(r.get('verified') is True and r.get('lie') == 'BUNKER'
                              for r in model.records), 0)
         self.assertIsNone(model.curve(state()))

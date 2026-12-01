@@ -11,15 +11,22 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from fixture_support import historical_fixture
 from unittest.mock import Mock, patch
 
 import numpy as np
 
 import execution_engine as live
+from test_runtime_compat import normalize_runtime_ast
 from automation_core import Meter
 from automation_learning import ShadowLearning, fit_model, forward, inverse, split_for
 from learning_data import (automatic_record, baseline_descriptor, baseline_distance,
                                group_key, manual_record)
+
+from runtime_compat import (
+    HISTORICAL_CONTROLLER, HISTORICAL_CONTEXT, HISTORICAL_CORE,
+    HISTORICAL_OBSERVATION, HISTORICAL_TERRAIN, resolve_calibration_path,
+)
 
 ROOT = Path(__file__).resolve().parent
 
@@ -382,13 +389,13 @@ class ImportAndSafetyTests(unittest.TestCase):
             forged['after'][0]['evidence']['sha256'] = '0'*64
             with self.assertRaises(ValueError):
                 manual_record(folder, forged)
-            reference = json.loads((ROOT/'wgt_calibration/bunker_reference_manual.json').read_text(encoding='utf-8-sig'))
             with self.assertRaises(ValueError):
-                manual_record(folder, reference)
+                manual_record(folder, {'schema': 1, 'kind': 'historical_manual_reference',
+                                       'carry_distance_yd': None, 'use_for_automatic_power': False})
 
     def test_legacy_verified_flags_alone_do_not_authorize_training(self):
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder)/'wgt_calibration/power_observations.json'
+            path = resolve_calibration_path(Path(folder), 'power_observations.json')
             path.parent.mkdir()
             original = json.dumps(dict(schema=1, observations=[dict(shot_id='old:1', verified=True, power=.26, travel=16.)]))
             path.write_text(original)
@@ -419,24 +426,24 @@ if outcome=='next' and state['shot']!=before['shot']+1:
                 return super().visit(node)
         def definitions(path):
             result={}
-            for node in ast.parse(path.read_text(encoding='utf-8-sig')).body:
+            for node in normalize_runtime_ast(ast.parse(path.read_text(encoding='utf-8-sig'))).body:
                 if isinstance(node,(ast.FunctionDef,ast.ClassDef)):
                     if node.name=='wait_until_next':
                         node=TransitionUpdates().visit(node)
                     result[node.name]=ast.dump(node,include_attributes=False)
             return result
-        a, b = definitions(ROOT/'execution_engine.py'), definitions(backup/'wgt_one_hole_v48.py')
+        a, b = definitions(ROOT/'execution_engine.py'), definitions(historical_fixture(backup/HISTORICAL_CONTROLLER))
         for name in ('setup', 'send', 'move_to', 'mouse_up', 'Safety', 'drag_swing', 'accuracy_click',
-                     'ShotObserver', 'wait_until_next', 'activate_wgt', 'clicklock_disabled'):
+                     'ShotObserver', 'wait_until_next', 'activate_target_window', 'clicklock_disabled'):
             self.assertEqual(a[name], b[name], name)
         def normalized_source(path):
             source=path.read_text(encoding='utf-8-sig')
-            return source.replace('terrain_handler', 'wgt_bunker')
+            return source.replace('terrain_handler', HISTORICAL_TERRAIN)
         self.assertEqual(normalized_source(ROOT/'automation_core.py'),
-                         normalized_source(backup/'wgt_core.py'), 'automation_core.py')
+                         normalized_source(backup/f'{HISTORICAL_CORE}.py'), 'automation_core.py')
         def normalized_modules(tree):
-            aliases={'automation_core':'wgt_core', 'context_manager':'wgt_context',
-                     'vision_engine':'wgt_observation', 'terrain_handler':'wgt_bunker'}
+            aliases={'automation_core':HISTORICAL_CORE, 'context_manager':HISTORICAL_CONTEXT,
+                     'vision_engine':HISTORICAL_OBSERVATION, 'terrain_handler':HISTORICAL_TERRAIN}
             for node in ast.walk(tree):
                 if isinstance(node, ast.ImportFrom) and node.module in aliases:
                     node.module=aliases[node.module]
@@ -446,29 +453,39 @@ if outcome=='next' and state['shot']!=before['shot']+1:
                             alias.name=aliases[alias.name]
             return tree
         def unchanged_round_tree(path):
-            tree=ast.parse(path.read_text(encoding='utf-8-sig'))
+            tree=normalize_runtime_ast(ast.parse(path.read_text(encoding='utf-8-sig')))
             tree.body=[n for n in tree.body if not (isinstance(n,ast.FunctionDef) and n.name=='scorecard')]
             return ast.dump(tree,include_attributes=False)
         self.assertEqual(unchanged_round_tree(ROOT/'round_manager.py'),unchanged_round_tree(backup/'round_manager.py'))
         def unchanged_observation_tree(path):
-            tree=normalized_modules(ast.parse(path.read_text(encoding='utf-8-sig')))
+            tree=normalized_modules(normalize_runtime_ast(ast.parse(path.read_text(encoding='utf-8-sig'))))
             # Approved badge/range/conditions reader repairs have real-frame
             # and missing-glyph regressions. All other observation code,
             # including motion, persistence and power calibration, stays exact.
             readers={'quick_putt_badge','_read_putt_badge','_visible_decimal_text','read_putter_range','read_conditions'}
-            tree.body=[n for n in tree.body if not (isinstance(n,ast.FunctionDef) and n.name in readers)]
+            # The reviewed compact yard sample is additive. Keep the original
+            # matching and confidence logic in the preservation comparison.
+            yard_variant = ast.dump(ast.parse("if not elevation and 55 <= sign_width <= 67:\n"
+                                "    variants.append(('YDS', 61, 0., COMPACT_YARD_GLYPHS))").body[0])
+            tree.body=[n for n in tree.body if not (
+                isinstance(n,ast.FunctionDef) and n.name in readers or
+                isinstance(n,ast.Assign) and len(n.targets)==1 and
+                isinstance(n.targets[0],ast.Name) and n.targets[0].id=='COMPACT_YARD_GLYPHS')]
+            for node in tree.body:
+                if isinstance(node,ast.FunctionDef) and node.name=='unit_from_glyphs':
+                    node.body=[stmt for stmt in node.body if ast.dump(stmt)!=yard_variant]
             for node in tree.body:
                 if isinstance(node,ast.ClassDef) and node.name=='Session':
                     node.body=[n for n in node.body if not (
                         isinstance(n,ast.FunctionDef) and n.name in ('shot_stage','shot_observation'))]
             return ast.dump(tree,include_attributes=False)
         self.assertEqual(unchanged_observation_tree(ROOT/'vision_engine.py'),
-                         unchanged_observation_tree(backup/'wgt_observation.py'))
+                         unchanged_observation_tree(backup/f'{HISTORICAL_OBSERVATION}.py'))
         # Bunker/clock boundaries and reviewed solo freshness handling changed.
         # Preserve every other definition and module statement; behavior tests
         # in test_bunker_power and test_shot_clock cover the revised boundaries.
         def preserved_tree(path):
-            tree = normalized_modules(ast.parse(path.read_text(encoding='utf-8-sig')))
+            tree = normalized_modules(normalize_runtime_ast(ast.parse(path.read_text(encoding='utf-8-sig'))))
             tree.body = [n for n in tree.body if not (
                 isinstance(n, ast.ImportFrom) and n.module == 'copy' and n.level == 0
                 and len(n.names) == 1 and n.names[0].name == 'deepcopy'
@@ -477,7 +494,7 @@ if outcome=='next' and state['shot']!=before['shot']+1:
                 if isinstance(node, ast.ImportFrom) and node.module == 'game_state':
                     node.names = [n for n in node.names if not (
                         n.name == 'ALTERNATE_SHOT_TURN_SECONDS' and n.asname is None)]
-            if path.name in ('wgt_bunker.py', 'terrain_handler.py'):
+            if path.name in (f'{HISTORICAL_TERRAIN}.py', 'terrain_handler.py'):
                 tree.body = [n for n in tree.body if not (
                     isinstance(n, ast.FunctionDef) and n.name == 'bunker_power_estimate')]
             elif path.name == 'game_state.py':
@@ -507,8 +524,8 @@ if outcome=='next' and state['shot']!=before['shot']+1:
                             isinstance(n, ast.FunctionDef) and n.name in ('__init__','observe'))]
             return ast.dump(tree, include_attributes=False)
         for current_name, archived_name in (
-                ('context_manager.py', 'wgt_context.py'),
-                ('terrain_handler.py', 'wgt_bunker.py'),
+                ('context_manager.py', f'{HISTORICAL_CONTEXT}.py'),
+                ('terrain_handler.py', f'{HISTORICAL_TERRAIN}.py'),
                 ('game_state.py', 'game_state.py')):
             self.assertEqual(preserved_tree(ROOT/current_name), preserved_tree(backup/archived_name),
                              current_name)

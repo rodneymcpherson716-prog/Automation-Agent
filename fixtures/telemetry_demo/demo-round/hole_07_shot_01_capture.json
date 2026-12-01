@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "kind": "new_shot_capture",
+  "shot_id": "demo-round:hole_07_1",
+  "outcome": "complete",
+  "performance": {"stage_seconds": {"execution": 2.1}},
+  "before": {
+    "hole": 7,
+    "shot": 3,
+    "mode": "PUTT",
+    "club_name": "Putter",
+    "distance": 5,
+    "unit": "ft",
+    "player": true,
+    "game_context": {
+      "source": "solo_user_confirmed_live_hud",
+      "format": "SOLO_STROKE",
+      "players": ["tigerwould52"],
+      "active_player": "tigerwould52",
+      "ball_owner": "tigerwould52",
+      "solo_evidence": {
+        "player_header_visible": true,
+        "swing_and_meter_visible": true,
+        "multiplayer_conflicts_absent": true,
+        "user_confirmed": true
+      }
+    }
+  },
+  "after": {
+    "hole": 7,
+    "complete": true,
+    "motion": {"moving_ball_candidate_tracked": true},
+    "putt_completion_evidence": "repeated_holed_out"
+  },
+  "verification": {
+    "before_tigerwould52_turn": true,
+    "before_distance": true,
+    "actual_meter_power": true
+  },
+  "swing": {
+    "requested_power_fraction": 0.27,
+    "observed_meter_power_fraction": 0.27
+  }
+}

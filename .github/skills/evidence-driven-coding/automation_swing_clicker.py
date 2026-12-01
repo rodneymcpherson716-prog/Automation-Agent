@@ -1,8 +1,8 @@
 import time
 import pyautogui
 
-print("WGT SCREEN TEST")
-print("Switch to the WGT game now.")
+print("AUTOMATION SCREEN TEST")
+print("Switch to the target application now.")
 print("Taking screenshot in 5 seconds...")
 
 time.sleep(5)

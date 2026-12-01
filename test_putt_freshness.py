@@ -12,7 +12,7 @@ from context_manager import GameCoordinator,putt_measurement_masks
 from vision_engine import triangle_vector,quick_putt_badge,_visible_decimal_text
 from game_state import turn_permission,PLAYER
 
-ROOT=Path(r'Automation-Agent project root')
+ROOT=Path(__file__).resolve().parent
 LOCAL=Path(__file__).parent
 RECT=dict(left=37,top=46,width=1288,height=728)
 
@@ -176,7 +176,7 @@ class PuttFreshnessTests(unittest.TestCase):
         self.renew(game,state=s);self.capture.assert_not_called()
 
     def test_f9_and_focus_abort_before_capture_or_input(self):
-        for error in (KeyboardInterrupt('F9'),RuntimeError('WGT lost focus')):
+        for error in (KeyboardInterrupt('F9'),RuntimeError('Target application lost focus')):
             with self.subTest(error=str(error)):
                 game=self.game();safety=Mock();safety.check.side_effect=error
                 with self.assertRaises(type(error)):self.renew(game,safety=safety)

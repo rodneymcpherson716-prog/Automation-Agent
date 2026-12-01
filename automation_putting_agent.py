@@ -7,6 +7,8 @@ import numpy as np
 import pyautogui
 import pytesseract
 
+from runtime_compat import expose_legacy_names, is_target_window
+
 
 TESSERACT = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 
@@ -15,13 +17,13 @@ pytesseract.pytesseract.tesseract_cmd = TESSERACT
 SCAN_DELAY = 0.4
 
 
-def find_wgt():
+def find_target_window():
     matches = []
 
     for window in pyautogui.getAllWindows():
         try:
             if (
-                (window.title or "").strip().lower() == "wgt golf"
+                is_target_window(window.title or "")
                 and window.width >= 700
                 and window.height >= 450
             ):
@@ -38,7 +40,7 @@ def find_wgt():
     )
 
 
-def capture_wgt(window):
+def capture_target_window(window):
     monitor = {
         "left": int(window.left),
         "top": int(window.top),
@@ -181,12 +183,12 @@ def calculate_putt(
 
 
 def read_putt_state():
-    window = find_wgt()
+    window = find_target_window()
 
     if window is None:
         return None
 
-    image = capture_wgt(
+    image = capture_target_window(
         window
     )
 
@@ -240,7 +242,7 @@ def read_putt_state():
 def main():
     print()
     print("=" * 60)
-    print("WGT PUTTING AGENT")
+    print("AUTOMATION PUTTING AGENT")
     print("=" * 60)
     print("CTRL+C to stop.")
     print()
@@ -252,10 +254,10 @@ def main():
             state = read_putt_state()
 
             if state is None:
-                message = "Waiting for WGT Golf..."
+                message = "Waiting for the target application..."
 
             elif not state["putting"]:
-                message = "WGT detected — waiting for putting position."
+                message = "Target application detected. Waiting for a putting position."
 
             elif state["distance"] is None:
                 message = "Putting detected — reading distance..."
@@ -286,6 +288,9 @@ def main():
     except KeyboardInterrupt:
         print()
         print("Putting agent stopped.")
+
+
+expose_legacy_names(globals(), 'find_target_window', 'capture_target_window')
 
 
 if __name__ == "__main__":

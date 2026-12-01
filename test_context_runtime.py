@@ -14,11 +14,14 @@ import cv2
 import numpy as np
 
 import execution_engine as live
+from test_runtime_compat import normalize_runtime_ast
 from context_manager import ContextObserver,GameCoordinator,ControllerLock
 from game_state import GamePolicy
 from game_state import turn_permission
 from vision_engine import PowerCalibration
 from test_game_intelligence import SOLO,MATCH,ALT,PUTT,CONTROL,context
+from runtime_compat import FORMAT_LAYOUT_UNCALIBRATED, PRE_TURN_CONTROLLER, resolve_calibration_path
+from fixture_support import TEST_STROKE, historical_fixture
 
 
 def state(**changes):
@@ -56,12 +59,19 @@ class ContextRuntimeTests(unittest.TestCase):
         root=Path(live.__file__).parent
         def definitions(path):
             return {n.name:ast.dump(n,include_attributes=False)
-                    for n in ast.parse(path.read_text(encoding='utf-8-sig')).body
+                    for n in normalize_runtime_ast(ast.parse(path.read_text(encoding='utf-8-sig'))).body
                     if isinstance(n,(ast.FunctionDef,ast.ClassDef))}
         current=definitions(root/'execution_engine.py')
-        previous=definitions(root/'wgt_one_hole_v48_backup_nov10.py')
+        previous=definitions(historical_fixture(root/'archive'/PRE_TURN_CONTROLLER))
+        # The reviewed short-putt fix uses normal steps until feedback appears.
+        old_step = ast.dump(ast.parse('step = 1 if remaining < .07 or required < .15 else 4').body[0])
+        new_step = ast.dump(ast.parse(
+            'step = 1 if last_power is not None and (remaining < .07 or required < .15) else 4'
+        ).body[0])
+        self.assertIn(old_step, previous['drag_swing'])
+        previous['drag_swing'] = previous['drag_swing'].replace(old_step, new_step, 1)
         for symbol in ('setup','send','mouse_up','move_to','clicklock_state','set_clicklock',
-                       'clicklock_disabled','activate_wgt','Safety','drag_swing','accuracy_click','ShotObserver'):
+                       'clicklock_disabled','activate_target_window','Safety','drag_swing','accuracy_click','ShotObserver'):
             self.assertEqual(current[symbol],previous[symbol],symbol)
 
     def observer(self,folder,text=SOLO):
@@ -91,11 +101,14 @@ class ContextRuntimeTests(unittest.TestCase):
                 first.close();second.close()
 
     def test_cli_concession_override_does_not_rewrite_saved_policy(self):
-        root=Path(live.__file__).parent
-        policy=root/'wgt_calibration/game_policy.json'
+        root=Path(self.enterContext(TemporaryDirectory()))
+        policy=resolve_calibration_path(root, 'game_policy.json')
+        policy.parent.mkdir()
+        policy.write_text(json.dumps(dict(schema=1, concession_max_feet=2)))
         original=policy.read_bytes()
         output=io.StringIO()
-        with patch.object(live,'setup'),patch.object(live.pytesseract,'get_tesseract_version',return_value='5'), \
+        with patch.object(live,'ROOT',root),patch.object(live,'RECORD',TEST_STROKE), \
+                patch.object(live,'setup'),patch.object(live.pytesseract,'get_tesseract_version',return_value='5'), \
                 patch.object(live,'send') as send,patch.object(live,'capture') as capture,redirect_stdout(output):
             self.assertEqual(live.main(['--check','--concede-feet','1.5']),0)
         self.assertIn('threshold: 1.5 FT',output.getvalue())
@@ -105,10 +118,10 @@ class ContextRuntimeTests(unittest.TestCase):
     def test_uncalibrated_live_start_stops_before_activation_or_game_input(self):
         root=Path(live.__file__).parent
         with TemporaryDirectory() as folder,patch.object(live,'ROOT',Path(folder)),patch.object(live,'setup'), \
-                patch.object(live,'RECORD',root/'wgt_calibration/last_manual_stroke.json'), \
+                patch.object(live,'RECORD',TEST_STROKE), \
                 patch.object(live,'CALIBRATION',root/'automation_accuracy.json'), \
                 patch.object(live.pytesseract,'get_tesseract_version',return_value='5'), \
-                patch.object(live,'find_wgt') as find,patch.object(live,'activate_wgt') as activate, \
+                patch.object(live,'find_target_window') as find,patch.object(live,'activate_target_window') as activate, \
                 patch.object(live,'send') as send,patch.object(live,'capture') as capture,redirect_stdout(io.StringIO()):
             self.assertEqual(live.main(['--controlled-test','--activate','--countdown','0','--concede-feet','2']),1)
             report=json.loads((Path(folder)/'automation_debug/latest_run.json').read_text())
@@ -150,7 +163,7 @@ class ContextRuntimeTests(unittest.TestCase):
             observer.observe(frame,state(),now=100)
             c=observer.observe(frame,state(),now=101)
         self.assertFalse(c['permission']['allowed'])
-        self.assertIn('WGT format/turn layout not calibrated',c['permission']['reasons'])
+        self.assertIn(FORMAT_LAYOUT_UNCALIBRATED,c['permission']['reasons'])
 
     def test_chat_or_wrong_region_cannot_supply_active_turn_or_opponent_distance(self):
         with TemporaryDirectory() as folder:
@@ -382,8 +395,7 @@ class ContextRuntimeTests(unittest.TestCase):
 class StrategyLearningTests(unittest.TestCase):
     def test_full_power_still_requires_visible_feedback_and_release(self):
         from automation_core import Meter,StrokeReference
-        root=Path(live.__file__).parent
-        reference=StrokeReference.from_data(json.loads((root/'wgt_calibration/last_manual_stroke.json').read_text()))
+        reference=StrokeReference.from_data(json.loads(TEST_STROKE.read_text()))
         safety=Mock()
         with patch.object(live,'move_to'),patch.object(live,'capture',return_value=np.zeros((40,1056,3),np.uint8)), \
                 patch.object(live,'yellow_power',side_effect=[.2,.7,.998]),patch.object(live,'DIAGNOSTICS',None):

@@ -10,7 +10,7 @@ import game_state as game
 def context(text,now=100.):
     c=game.combine_context([dict(text=text,confidence=96),dict(text=text,confidence=94)],now)
     c['stable_frames']=2  # Synthetic two-frame evidence; production counts MSS captures.
-    c['layout_verified']=True  # Policy fixture, not a real WGT layout calibration.
+    c['layout_verified']=True  # Policy fixture, not a real application layout calibration.
     return c
 
 
@@ -22,7 +22,7 @@ CONTROL=dict(label='CONCEDE PUTT',confidence=.96,calibrated=True,enabled=True,re
 
 
 class GamePolicyTests(unittest.TestCase):
-    def test_real_wgt_watching_banners_veto_a_contradictory_own_turn(self):
+    def test_watching_banners_veto_a_contradictory_own_turn(self):
         for role in ('TEAMMATE','OPPONENT'):
             c=context(SOLO+'\nWATCHING '+role)
             self.assertEqual(c['turn_state'],'WATCHING_'+role)

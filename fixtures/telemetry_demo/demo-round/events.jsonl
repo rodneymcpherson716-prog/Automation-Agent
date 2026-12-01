@@ -1,0 +1,16 @@
+{"time":"2026-11-28T14:05:00-06:00","event":"shot_attempt_started","shot_id":"demo-round:hole_07_1"}
+{"time":"2026-11-28T14:05:01-06:00","event":"shot_planned","shot_id":"demo-round:hole_07_1","state":{"hole":7,"shot":3,"distance":5,"unit":"ft","mode":"PUTT","lie":"GREEN","club_name":"Putter"},"plan":{"power":0.27,"recommended_club":"Putter"}}
+{"time":"2026-11-28T14:05:03-06:00","event":"swing_initiated","shot_id":"demo-round:hole_07_1","hole":7,"stroke":3,"mode":"PUTT","distance":5,"distance_unit":"ft","power_pct":27}
+{"time":"2026-11-28T14:05:05-06:00","event":"accuracy_input_sent","shot_id":"demo-round:hole_07_1","observed_power_pct":27,"duration_seconds":2.1,"retry_count":0}
+{"time":"2026-11-28T14:05:12-06:00","event":"post_shot_state_detected","shot_id":"demo-round:hole_07_1","hole":7,"stroke":3,"outcome":"complete"}
+{"time":"2026-11-28T14:05:12-06:00","event":"new_shot_capture","shot_id":"demo-round:hole_07_1","result_attributed":false,"remaining_distance":null}
+{"time":"2026-11-28T14:06:00-06:00","event":"shot_attempt_started","shot_id":"demo-round:hole_08_1"}
+{"time":"2026-11-28T14:06:01-06:00","event":"shot_planned","shot_id":"demo-round:hole_08_1","state":{"hole":8,"shot":3,"distance":10,"unit":"ft","mode":"PUTT","lie":"GREEN","club_name":"Putter"},"plan":{"power":0.41,"recommended_club":"Putter"}}
+{"time":"2026-11-28T14:06:03-06:00","event":"swing_initiated","shot_id":"demo-round:hole_08_1","hole":8,"stroke":3,"mode":"PUTT","distance":10,"distance_unit":"ft","power_pct":41}
+{"time":"2026-11-28T14:06:05-06:00","event":"accuracy_input_sent","shot_id":"demo-round:hole_08_1","observed_power_pct":40}
+{"time":"2026-11-28T14:06:12-06:00","event":"post_shot_state_detected","shot_id":"demo-round:hole_08_1","hole":8,"stroke":3,"outcome":"next"}
+{"time":"2026-11-28T14:06:12-06:00","event":"new_shot_capture","shot_id":"demo-round:hole_08_1","result_attributed":true,"remaining_distance":{"value":20,"unit":"ft","source":"synthetic fixture"}}
+{"time":"2026-11-28T14:06:15-06:00","event":"shot_attempt_started","shot_id":"demo-round:hole_08_2"}
+{"time":"2026-11-28T14:06:17-06:00","event":"swing_initiated","shot_id":"demo-round:hole_08_2","hole":8,"stroke":4,"mode":"PUTT","distance":20,"distance_unit":"ft","power_pct":76}
+{"time":"2026-11-28T14:06:20-06:00","event":"accuracy_input_sent","shot_id":"demo-round:hole_08_2","observed_power_pct":75}
+{"time":"2026-11-28T14:06:50-06:00","event":"session_closed","status":"stopped_unverified","reason":"Could not verify the next ready shot or hole completion"}

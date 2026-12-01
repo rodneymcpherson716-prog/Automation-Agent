@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "kind": "new_shot_capture",
+  "shot_id": "demo-round:hole_08_1",
+  "outcome": "next",
+  "before": {
+    "hole": 8,
+    "shot": 3,
+    "mode": "PUTT",
+    "club_name": "Putter",
+    "distance": 10,
+    "unit": "ft",
+    "putt_break": {"value": "right", "verified": true, "source": "synthetic fixture"}
+  },
+  "after": {
+    "hole": 8,
+    "shot": 4,
+    "movement_verification": "video motion plus stable stroke/HUD advance",
+    "motion": {"moving_ball_candidate_tracked": true},
+    "putt_miss_direction": {"value": "left", "verified": true, "source": "synthetic fixture"}
+  },
+  "result": {
+    "final_position": {"distance_to_hole": {"value": 20, "unit": "ft", "source": "synthetic fixture"}}
+  },
+  "verification": {
+    "before_tigerwould52_turn": true,
+    "before_distance": true,
+    "actual_meter_power": true,
+    "result_belongs_to_tigerwould52": true
+  },
+  "swing": {
+    "requested_power_fraction": 0.41,
+    "observed_meter_power_fraction": 0.4
+  }
+}

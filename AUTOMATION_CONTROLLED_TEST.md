@@ -1,4 +1,4 @@
-# Controlled WGT test — November 11, 2026
+# Controlled automation test — November 11, 2026
 
 The controller remains `execution_engine.py`. The November 10 backup and its
 native drag, release, accuracy, emergency-stop and motion code are preserved.
@@ -7,7 +7,7 @@ The backup SHA-256 is
 
 ## Current calibration
 
-`wgt_calibration/game_context_profile.json` now loads reviewed local MSS
+The configured game-context profile loads reviewed local MSS
 references for the four-player Green/Gold team HUD at 1288x728:
 
 - Green: Tigerwould52 and clarencelogan.
@@ -22,10 +22,10 @@ reviewed team layout and roster; other rosters and solo layouts still require
 actual local calibration. Policy unit tests for those formats are not proof
 that their live screen readers are calibrated.
 
-WGT's AS badge means All Square, a match score. It is never used alone as an
+The application’s AS badge means All Square, a match score. It is never used alone as an
 Alternate Shot format detector. Score changes to 1 UP/1 DN are supported by
 reading the player names, teams and highlighted actor independently.
-Official rules: https://www.wgt.com/help-flash.aspx
+[Official rules](https://www.wgt.com/help-flash.aspx)
 
 Real saved tee and second-shot screens are replayed offline. The opening shot
 requires explicit double dashes on all four stroke counters and ready controls;
@@ -35,7 +35,7 @@ Other labels require confident agreement. Missing readings stop input.
 
 ## One controlled live command (PowerShell)
 
-Load the actual hole and keep WGT visible at the recorded 1288x728 size. The
+Load the actual hole and keep the target application visible at the recorded 1288x728 size. The
 current screen observed during this review was the main lobby; the controller
 does not navigate that lobby or start another match.
 
@@ -43,7 +43,7 @@ does not navigate that lobby or start another match.
 & '.\start_agent.cmd' --controlled-test --activate --countdown 15 --max-shots 15 --max-seconds 900 --concede-feet 2.0
 ```
 
-This raises the existing WGT window after 15 seconds. Windows may require one
+This raises the existing target application window after 15 seconds. Windows may require one
 verified native-title-bar click to focus it. The controller waits for a verified
 own turn, with a readable clock and sufficient remaining time for the whole
 stroke. It is bounded to 15 strokes and 900 seconds. F9 immediately latches the
@@ -51,7 +51,7 @@ emergency stop and releases a held button; Ctrl+C stops from the console.
 Focus loss or a moved/resized/minimized window stops input. Do not launch two
 live controllers; an OS-owned lock prevents that.
 
-The controller does not drag the aiming flag, change the camera, or resize WGT.
+The controller does not drag the aiming flag, change the camera, or resize the target application window.
 It reuses the recorded meter anchor, automatic feedback drag/release and
 accuracy crossing. Club selection uses the existing bottom-left wheel control.
 Windows ClickLock is temporarily disabled only for live control and restored
@@ -76,7 +76,7 @@ The turn-evidence age limit remains four seconds.
 
 ## Concessions and learning
 
-`wgt_calibration/game_policy.json` stores the configurable two-foot threshold.
+The configured game policy stores the two-foot threshold.
 `--concede-feet` overrides it for one run; zero disables it. Policy tests cover
 2.0 feet, 2.01 feet, prohibited formats, teammates and opposing shared balls.
 
@@ -86,7 +86,7 @@ That control has not yet been captured, so real concession clicks remain
 blocked. The controller never substitutes a hole/match concession. Before an
 eligible press it atomically journals the attempt; ambiguous results and restarts
 cannot retry the same logical putt. Two fresh owner-bound results must verify
-that WGT recorded it.
+that the target application recorded it.
 
 Power estimates use only verified own-shot outcomes. Opponent statistics and
 externally played shots are not treated as bot successes or training evidence.
@@ -103,8 +103,7 @@ real tee/second-shot/flight/loading/opponent frames and fresh-capture guards.
 `20261111_072900_e7394742` recorded the lobby, rejected the missing roster and
 sent no input. No live swing, concession or hole completion was verified.
 
-Earlier diagnostic notes are retained in
-`repair_backups/alternate_shot_hud_20261111/WGT_CONTROLLED_TEST.before.md`.
+Earlier diagnostic notes are retained with the November 11 alternate-shot HUD backup.
 
 
 ## Solo profile selection repair, November 11 evening
@@ -124,7 +123,7 @@ The solo controlled command (only for the user's single-player session) is:
 & '.\start_agent.cmd' --controlled-test --solo-confirmed --activate --countdown 15 --max-shots 0 --max-seconds 0 --concede-feet 0
 ```
 
-Leave WGT active and avoid mouse/keyboard input during play. F9 stops input.
+Leave the target application active and avoid mouse/keyboard input during play. F9 stops input.
 Diagnostic evidence is saved automatically in automation_debug/runs. Offline and live
 outcomes of this repair are recorded separately; no completion is implied here.
 
@@ -134,7 +133,7 @@ Full installed suite: 183 tests passed in 488.994 seconds. Output: `automation_d
 
 The November 11 23:30 run verified the solo account and controls but background context OCR took 6–7 seconds, exceeding the unchanged four-second evidence budget. In an explicitly confirmed solo session with the independently verified solo header and player, context scans now read the lie and watching banner. Actual team geometry still selects the team reader. Optional hazards/concessions/stat ownership are left unverified instead of scanning scenery. Read-only live probes reached permission without input; swing/release/F9 code is unchanged.
 
-Installed suite: 190 tests passed in 258.808 seconds (`automation_debug/offline_solo_freshness_20261111.txt`). Actual controlled attempt `20261111_234244_b2c76fb0` verified the solo turn and selected 9.0D/282 yd from 3W/205 yd, then stopped when Microsoft Edge became foreground. No backswing, accuracy click, movement or hole completion was verified. Keep WGT restored and foreground and avoid other input during the next test; F9 remains active. Review: `automation_debug/solo_freshness_review_20261111.json`.
+Installed suite: 190 tests passed in 258.808 seconds (`automation_debug/offline_solo_freshness_20261111.txt`). Actual controlled attempt `20261111_234244_b2c76fb0` verified the solo turn and selected 9.0D/282 yd from 3W/205 yd, then stopped when Microsoft Edge became foreground. No backswing, accuracy click, movement or hole completion was verified. Keep the target application window restored and in the foreground and avoid other input during the next test; F9 remains active. Review: `automation_debug/solo_freshness_review_20261111.json`.
 
 ## Club hover repair, November 12
 
@@ -152,7 +151,7 @@ The additional IN template is restricted to elevation labels at its calibrated l
 
 The animated lower green view took longer than the unchanged four-second age budget to read. A fresh MSS frame now independently revalidates each measured putt glyph, decimal/unit, player/stroke, hole/par, range, wind-speed text, green speed, elevation arrow and badge borders. It also requires live Swing/meter and a newly detected wind vector within the existing tolerance. Grid/scenery pixels do not renew evidence. Missing or changed glyphs refuse renewal. The captured-time update is logged with its original OCR time and a fresh image, and it never increments the stable-frame count. Two consecutive individually fresh complete putt readings may span slow OCR, while other shot modes retain their existing time window. Input guards use the current player reading. Thirteen new offline tests pass, including F9/focus, decimal loss, hidden unit, changed stroke, stale proof and slow-OCR cases.
 
-Final installed freshness suite: **216 tests passed**, 472.694 seconds, `automation_debug/offline_putt_freshness_20261112.txt`. Three actual automatic strokes are verified from the 02:04 run (the third by repaired-reader replay of actual video/HUD evidence). Current shot remains the 17.5 FT putt. Latest attempt `20261112_031047_0b66a193` stopped before putting when Microsoft Edge took focus. No putt or hole completion has been verified. Keep WGT active and avoid interacting with other apps throughout a controlled live run. Consolidated evidence: `automation_debug/one_hole_progress_20261112.json`.
+Final installed freshness suite: **216 tests passed**, 472.694 seconds, `automation_debug/offline_putt_freshness_20261112.txt`. Three actual automatic strokes are verified from the 02:04 run (the third by repaired-reader replay of actual video/HUD evidence). Current shot remains the 17.5 FT putt. Latest attempt `20261112_031047_0b66a193` stopped before putting when Microsoft Edge took focus. No putt or hole completion has been verified. Keep the target application active and avoid interacting with other apps throughout a controlled live run. Consolidated evidence: `automation_debug/one_hole_progress_20261112.json`.
 
 ## Normal 60-second shot-clock constraint
 
@@ -200,7 +199,7 @@ Prepared command for a later controlled live test, **not executed**:
 ```
 
 It counts nine verified hole completions starting with the current hole, which
-can already be in progress. Keep WGT foreground during play. F9 stops input.
+can already be in progress. Keep the target application window in the foreground during play. F9 stops input.
 Actual scorecard transitions and nine-hole completion still require a live test.
 
 The user confirmed a 60-second shot clock for team alternate-shot play on

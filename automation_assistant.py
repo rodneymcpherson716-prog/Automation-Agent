@@ -12,14 +12,16 @@ import numpy as np
 import pyautogui
 import pytesseract
 
+from runtime_compat import TARGET_WINDOW_TITLE, WAITING_FOR_TARGET_STATUS, expose_legacy_names
+
 
 # ============================================================
-# WGT ASSISTANT — SINGLE FILE
+# AUTOMATION ASSISTANT — SINGLE FILE
 # ============================================================
 # What this file DOES:
-#   - Finds the real "WGT Golf" window
+#   - Finds the window by its exact application title
 #   - Handles secondary monitors / negative coordinates
-#   - Captures WGT with MSS
+#   - Captures the target application with MSS
 #   - Reads player/mode/distance/elevation/wind/green speed/club
 #   - Calculates putting and full-shot recommendations
 #   - Shows a live overlay
@@ -35,7 +37,7 @@ import pytesseract
 # CONFIG
 # -----------------------------
 
-WINDOW_TITLE = "WGT Golf"
+WINDOW_TITLE = TARGET_WINDOW_TITLE
 
 BASE_WIDTH = 1288
 BASE_HEIGHT = 728
@@ -55,7 +57,7 @@ pyautogui.FAILSAFE = True
 # -----------------------------
 # BASE HUD REGIONS
 # -----------------------------
-# These are broad regions for the 1288 x 728 WGT window discovered
+# These are broad regions for the 1288 x 728 target application window discovered
 # in your diagnostic. They are scaled automatically if the window
 # size changes slightly.
 
@@ -71,7 +73,7 @@ HUD_REGIONS = {
 # WINDOW + CAPTURE
 # -----------------------------
 
-def find_wgt_window():
+def find_target_window():
     matches = []
 
     try:
@@ -103,7 +105,7 @@ def find_wgt_window():
     )
 
 
-def capture_wgt(window, sct):
+def capture_target_window(window, sct):
     monitor = {
         "left": int(window.left),
         "top": int(window.top),
@@ -382,7 +384,7 @@ def parse_green_speed(texts):
         texts
     ).upper()
 
-    # Numeric value if WGT displays one.
+    # Numeric value if the target application displays one.
     for pattern in (
         r"GREEN[^\d]{0,12}(\d+(?:\.\d+)?)",
         r"STIMP[^\d]{0,12}(\d+(?:\.\d+)?)",
@@ -931,13 +933,13 @@ class ReaderThread(threading.Thread):
         try:
             with mss.MSS() as sct:
                 while not self.stop_event.is_set():
-                    window = find_wgt_window()
+                    window = find_target_window()
 
                     if window is None:
                         self.result_queue.put(
                             {
-                                "status": "WAITING_FOR_WGT",
-                                "message": "WGT Golf window not found.",
+                                "status": WAITING_FOR_TARGET_STATUS,
+                                "message": "Target application window not found.",
                             }
                         )
 
@@ -962,7 +964,7 @@ class ReaderThread(threading.Thread):
                     }
 
                     try:
-                        frame = capture_wgt(
+                        frame = capture_target_window(
                             window,
                             sct,
                         )
@@ -1047,12 +1049,12 @@ class ReaderThread(threading.Thread):
 # OVERLAY
 # -----------------------------
 
-class WGTOverlay:
+class TargetOverlay:
     def __init__(self):
         self.root = tk.Tk()
 
         self.root.title(
-            "WGT Assistant"
+            "Automation Assistant"
         )
 
         self.root.attributes(
@@ -1128,7 +1130,7 @@ class WGTOverlay:
 
     def create_widgets(self):
         self.make_label(
-            "WGT ASSISTANT",
+            "AUTOMATION ASSISTANT",
             18,
             True,
         )
@@ -1224,7 +1226,7 @@ class WGTOverlay:
             pady=(4, 12),
         )
 
-    def move_near_wgt(
+    def move_near_target(
         self,
         window_rect,
     ):
@@ -1288,7 +1290,7 @@ class WGTOverlay:
 
         data = result["data"]
 
-        self.move_near_wgt(
+        self.move_near_target(
             data["window_rect"]
         )
 
@@ -1449,7 +1451,7 @@ def main():
         "============================================"
     )
     print(
-        "WGT ASSISTANT — SINGLE FILE"
+        "AUTOMATION ASSISTANT — SINGLE FILE"
     )
     print(
         "============================================"
@@ -1462,7 +1464,10 @@ def main():
     )
     print()
 
-    WGTOverlay().run()
+    TargetOverlay().run()
+
+
+expose_legacy_names(globals(), 'find_target_window', 'capture_target_window', 'TargetOverlay')
 
 
 if __name__ == "__main__":

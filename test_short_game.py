@@ -14,7 +14,7 @@ import execution_engine as live
 from automation_core import Meter
 from vision_engine import PowerCalibration
 
-PROJECT=Path(r'Automation-Agent project root')
+PROJECT=Path(__file__).resolve().parent
 FIXTURE=Path(__file__).with_name('short_game_live.png')
 if not FIXTURE.is_file():
     FIXTURE=PROJECT/'automation_debug/short_game_fixture_20261110.png'

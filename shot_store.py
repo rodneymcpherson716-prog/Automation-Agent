@@ -11,9 +11,10 @@ import re
 import sqlite3
 
 from learning_data import number
+from runtime_compat import RUNTIME_DATA_DIR, resolve_runtime_data_path
 
 
-DATABASE = Path('wgt_shot_logs') / 'shots.sqlite3'
+DATABASE = RUNTIME_DATA_DIR / 'shots.sqlite3'
 CAPTURE_NAME = re.compile(r'(?:hole_\d+_)?shot_\d+_capture\.json')
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS shots (
@@ -134,7 +135,7 @@ def import_captures(database, runs):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--database', type=Path, default=DATABASE)
+    parser.add_argument('--database', type=Path, default=resolve_runtime_data_path(Path(), DATABASE.name))
     parser.add_argument('--runs', type=Path, default=Path('automation_debug/runs'))
     args = parser.parse_args()
     try:

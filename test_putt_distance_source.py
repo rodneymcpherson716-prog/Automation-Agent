@@ -4,13 +4,16 @@ from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
+from fixture_support import historical_fixture
 from unittest.mock import Mock,patch
 
 import cv2
 import numpy as np
 import execution_engine as live
+from test_runtime_compat import normalize_runtime_ast
 from context_manager import GameCoordinator
 from game_state import PLAYER
+from runtime_compat import HISTORICAL_CONTROLLER
 
 ROOT=Path(__file__).parent
 
@@ -121,9 +124,9 @@ class SourceBoundaryTests(unittest.TestCase):
     def test_handoff_and_existing_swing_code_are_unchanged_by_this_fix(self):
         def definitions(path):
             return {n.name:ast.dump(n,include_attributes=False)
-                    for n in ast.parse(path.read_text(encoding='utf-8-sig')).body
+                    for n in normalize_runtime_ast(ast.parse(path.read_text(encoding='utf-8-sig'))).body
                     if isinstance(n,(ast.FunctionDef,ast.ClassDef))}
-        old=definitions(ROOT/'repair_backups/putt_distance_source_20261118/wgt_one_hole_v48.py')
+        old=definitions(historical_fixture(ROOT/'repair_backups/putt_distance_source_20261118'/HISTORICAL_CONTROLLER))
         now=definitions(ROOT/'execution_engine.py')
         for name in old:
             if name not in ('shot_state','main','read_stroke_glyphs','ocr_text','run_hole','find_distance_sign'):

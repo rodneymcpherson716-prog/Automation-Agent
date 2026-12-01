@@ -5,7 +5,7 @@ from unittest.mock import patch
 import cv2
 import execution_engine as live
 
-PROJECT=Path(r'Automation-Agent project root')
+PROJECT=Path(__file__).resolve().parent
 
 class IronReadingTests(unittest.TestCase):
     def test_actual_nine_iron_range_is_verified_during_tee_club_selection(self):

@@ -1,4 +1,4 @@
-"""Verify service boundaries and atomic SQLite writes without starting WGT."""
+"""Verify service boundaries and atomic SQLite writes without starting the target application."""
 
 from contextlib import nullcontext
 from importlib.util import find_spec

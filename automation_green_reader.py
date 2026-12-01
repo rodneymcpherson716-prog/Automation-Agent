@@ -1,15 +1,15 @@
-"""Read-only WGT putting-grid dot motion observer (shadow/diagnostics only).
+"""Read-only putting-grid dot motion observer (shadow/diagnostics only).
 
 This utility does not swing, aim, click, activate the game window, or modify the
 existing controller. It measures apparent motion of white green-grid dots,
 which requires a steady on-screen green for multiple frames. Pixel motion is
 NOT a calibrated putting break or aiming recommendation.
 
-Usage on Windows, with WGT on the putting green (green grid visible):
+Usage on Windows, with the target application on the putting green (green grid visible):
   python automation_green_reader.py --scan
   python automation_green_reader.py --self-test
 
-Uses only the existing WGT Python dependencies: opencv-python, numpy, mss.
+Uses only the existing project Python dependencies: opencv-python, numpy, mss.
 """
 from __future__ import annotations
 
@@ -24,13 +24,15 @@ import time
 import cv2
 import numpy as np
 
+from runtime_compat import expose_legacy_names, is_target_window
+
 ROOT = Path(__file__).resolve().parent
 SCHEMA = 1
 BANDS = (('far', .46, .61), ('middle', .61, .74), ('near', .74, .88))
 
 
 def detect_white_dots(bgr):
-    """Candidate white-dot centers from a WGT-sized frame, not claimed lie vectors."""
+    """Candidate white-dot centers from a frame at the target application size, not claimed lie vectors."""
     if bgr is None or bgr.ndim != 3 or bgr.shape[2] != 3:
         return np.empty((0, 2), dtype=np.float32)
     h, w = bgr.shape[:2]
@@ -153,7 +155,7 @@ def analyze_frames(frames, timestamps):
     return report
 
 
-def _find_wgt_window():
+def _find_target_window():
     if sys.platform != 'win32':
         raise RuntimeError('Live capture requires Windows')
     import ctypes
@@ -180,43 +182,43 @@ def _find_wgt_window():
             if n:
                 buff=ctypes.create_unicode_buffer(n+1)
                 user32.GetWindowTextW(hwnd,buff,n+1)
-                if buff.value.strip().lower()=='wgt golf': found.append(hwnd)
+                if is_target_window(buff.value): found.append(hwnd)
         return True
     user32.EnumWindows(CALLBACK(visit),0)
-    if len(found)!=1:raise RuntimeError(f'Expected one visible WGT Golf window; found {len(found)}')
+    if len(found)!=1:raise RuntimeError(f'Expected one visible target application window, found {len(found)}')
     rect=wt.RECT()
     if not user32.GetWindowRect(found[0],ctypes.byref(rect)):
-        raise RuntimeError('Cannot read WGT window rectangle')
+        raise RuntimeError('Cannot read the target application window bounds')
     box=dict(left=rect.left,top=rect.top,width=rect.right-rect.left,height=rect.bottom-rect.top)
     if box['width']<700 or box['height']<450:
-        raise RuntimeError('WGT window is too small')
+        raise RuntimeError('The target application window is too small')
     return user32,found[0],box
 
 
 def scan_live(countdown=7, duration=2.2):
-    """Only capture existing WGT window pixels, never activate or send input."""
+    """Capture pixels from the existing target application window without activating it or sending input."""
     import mss
-    user32, hwnd, rect = _find_wgt_window()
-    print(f'Read-only scan starts in {countdown} seconds. Bring WGT to the front on its putting green.',flush=True)
+    user32, hwnd, rect = _find_target_window()
+    print(f'Read-only scan starts in {countdown} seconds. Bring the target application to the front on its putting green.',flush=True)
     time.sleep(countdown)
     if user32.GetForegroundWindow()!=hwnd:
-        raise RuntimeError('WGT is not foreground; no scan (no activation or click attempted)')
+        raise RuntimeError('The target application window is outside the foreground. Scan cancelled without activating the window or clicking.')
     frames=[];ts=[]
     with mss.MSS() as camera:
         started=time.perf_counter()
         while time.perf_counter()-started<duration:
             if user32.GetForegroundWindow()!=hwnd:
-                raise RuntimeError('WGT lost focus during scan; result discarded')
-            cur=_find_wgt_window()[2]
+                raise RuntimeError('The target application lost focus during the scan. The result was discarded.')
+            cur=_find_target_window()[2]
             if cur!=rect:
-                raise RuntimeError('WGT moved/resized during scan; result discarded')
+                raise RuntimeError('The target application window moved or resized during the scan. The result was discarded.')
             image=np.asarray(camera.grab(rect))[:,:,:3].copy()
             frames.append(cv2.resize(image,(1288,728),interpolation=cv2.INTER_AREA))
             ts.append(time.perf_counter())
             time.sleep(.09)
     result=analyze_frames(frames,ts)
     result['at_utc']=datetime.now(timezone.utc).isoformat()
-    result['scope']='read-only WGT window; no screenshot uploaded; no live input'
+    result['scope']='Read-only capture of the target application window. No screenshots uploaded or input sent.'
     folder=ROOT/'automation_debug'/'green_scans'
     folder.mkdir(parents=True,exist_ok=True)
     output=folder/('green_scan_'+datetime.now().strftime('%Y%m%d_%H%M%S')+'.json')
@@ -257,12 +259,12 @@ def self_test():
     assert analyze_frames(frames[:2],[0,.1])['status']=='NO_READING'
     assert analyze_frames([np.zeros((728,1288,3),dtype=np.uint8)]*5,[i*.1 for i in range(5)])['status']=='NO_READING'
     assert analyze_frames(frames,[0,1,1,2,3,4])['status']=='NO_READING'
-    return '6 synthetic offline checks passed; no WGT input'
+    return '6 synthetic offline checks passed without live application input'
 
 
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--scan',action='store_true',help='read WGT putting grid without clicks')
+    parser.add_argument('--scan',action='store_true',help='read the putting grid in the target application without clicks')
     parser.add_argument('--self-test',action='store_true',help='offline synthetic checks only')
     parser.add_argument('--image',type=Path,help='read dot count in a saved image (not slope)')
     parser.add_argument('--countdown',type=int,default=7)
@@ -292,6 +294,9 @@ def main(argv=None):
     print('REPORT:',path)
     print('READ-ONLY. No aim, power, DING, swing, or F9 control changed.')
     return 0 if result['status']=='DOT_FLOW_OBSERVED' else 1
+
+
+expose_legacy_names(globals(), '_find_target_window')
 
 
 if __name__=='__main__':

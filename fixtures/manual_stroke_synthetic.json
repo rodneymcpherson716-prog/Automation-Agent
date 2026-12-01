@@ -1,0 +1,12 @@
+{
+  "description": "Synthetic offline test input. Never use as a live stroke reference.",
+  "width": 1288,
+  "height": 728,
+  "samples": [
+    {"t": 0.0, "x": 0.708, "y": 0.96, "down": true},
+    {"t": 1.0, "x": 0.708, "y": 0.82, "down": true},
+    {"t": 2.1, "x": 0.708, "y": 0.67, "down": false},
+    {"t": 3.4, "x": 0.708, "y": 0.67, "down": true},
+    {"t": 3.44, "x": 0.708, "y": 0.67, "down": false}
+  ]
+}

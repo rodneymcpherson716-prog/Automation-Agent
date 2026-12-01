@@ -10,7 +10,7 @@ import execution_engine as live
 from automation_core import Meter, TransitionTracker
 from vision_engine import PowerCalibration
 
-PROJECT=Path(r'Automation-Agent project root')
+PROJECT=Path(__file__).resolve().parent
 
 def state(**changes):
     return dict(dict(player=True,hole=11,shot=7,par=4,distance=38.,unit='yd',
@@ -19,6 +19,14 @@ def state(**changes):
             mean_mph=14.,screen_dx=0.,screen_dy=1.)),**changes)
 
 class RepairTests(unittest.TestCase):
+    def test_solo_reacquisition_uses_the_full_practice_clock(self):
+        expected=dict(hole=1,shot=6)
+        self.assertEqual(live._reacquisition_timeout(expected,90),90)
+        self.assertEqual(live._reacquisition_timeout(expected,60),60)
+        self.assertEqual(live._reacquisition_timeout(expected,0),45)
+        self.assertEqual(live._reacquisition_timeout(None,90),90)
+        self.assertEqual(live._reacquisition_timeout(None,0),30)
+
     def test_penalty_stroke_advance_stops_before_automatic_repeat(self):
         before=state(shot=3,distance=131.)
         after=state(shot=5,distance=131.)

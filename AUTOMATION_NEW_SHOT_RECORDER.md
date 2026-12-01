@@ -71,7 +71,7 @@ accuracy changes remain blocked.
 Validation completed on 2026-11-14: the final COMPLETE offline suite passed
 356 tests, with 0 failures, 0 errors and 0 skips in 363.971 seconds. This
 includes 11 new recorder tests. The runner reported 0 native-input or real
-capture attempts. WGT was not launched. Full results are saved in
+capture attempts. This verification did not launch the target application. Full results are saved in
 `automation_debug/new_shot_recorder_final_full_20261114.log`. SHA-256 checks confirm
 the existing learning database/report, automatic calibration data and manual
 bunker reference were not changed. Actual new-shot HUD capture still needs

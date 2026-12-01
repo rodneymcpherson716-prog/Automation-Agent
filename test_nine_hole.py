@@ -117,14 +117,30 @@ class NineHoleTests(unittest.TestCase):
     def test_nine_completions_and_only_eight_advances(self):
         game=SimpleNamespace(completed=False,completed_hole=None)
         controller=SimpleNamespace(GAME=game,DIAGNOSTICS=Mock())
-        def hole(*args):
+        def hole(*args, **kwargs):
             game.completed_hole=9+controller.run_hole.call_count
             return 'complete'
         controller.run_hole=Mock(side_effect=hole)
-        with patch('round_manager.continue_to_tee') as advance:
+        with patch('round_manager.continue_to_tee', side_effect=lambda *args: {'hole':args[-1]+1,'shot':1}) as advance:
             result=run_round(controller,Mock(),None,{},None,9,15)
         self.assertEqual(result['completed_holes'],list(range(10,19)))
         self.assertEqual(advance.call_count,8)
+        self.assertEqual([call.kwargs['expected_start'] for call in controller.run_hole.call_args_list],
+                         [None]+[{'hole':hole,'shot':1} for hole in range(11,19)])
+
+    def test_wrong_completion_cannot_advance_after_verified_tee(self):
+        game=SimpleNamespace(completed=False,completed_hole=None)
+        controller=SimpleNamespace(GAME=game,DIAGNOSTICS=Mock())
+
+        def complete(*args, **kwargs):
+            game.completed_hole=12
+            return 'complete'
+
+        controller.run_hole=Mock(side_effect=complete)
+        with patch('round_manager.continue_to_tee') as advance:
+            with self.assertRaisesRegex(RuntimeError,'does not match the verified tee'):
+                run_round(controller,Mock(),None,{},None,2,15,expected_start={'hole':11,'shot':1})
+            advance.assert_not_called()
 
     def test_no_advance_after_unverified_hole(self):
         controller=SimpleNamespace(GAME=SimpleNamespace(completed=False),DIAGNOSTICS=Mock(),run_hole=Mock(return_value='one_shot'))

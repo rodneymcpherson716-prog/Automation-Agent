@@ -5,12 +5,15 @@ import itertools
 import json
 from pathlib import Path
 import unittest
+from fixture_support import historical_fixture
 from unittest.mock import Mock,patch
 import cv2
 import numpy as np
 import execution_engine as live
+from test_runtime_compat import normalize_runtime_ast
 from context_manager import ContextObserver,GameCoordinator
 from round_manager import scorecard
+from runtime_compat import HISTORICAL_CONTROLLER
 
 ROOT=Path(__file__).parent
 RUN=ROOT/'automation_debug/runs/20261118_034307_26a058c3'
@@ -74,9 +77,9 @@ class LiveSecondShotTests(unittest.TestCase):
 
     def test_swing_handoff_f9_and_previous_putt_fix_are_unchanged(self):
         def definitions(path):
-            return {n.name:ast.dump(n,include_attributes=False) for n in ast.parse(path.read_text()).body
+            return {n.name:ast.dump(n,include_attributes=False) for n in normalize_runtime_ast(ast.parse(path.read_text())).body
                     if isinstance(n,(ast.FunctionDef,ast.ClassDef))}
-        old=definitions(ROOT/'repair_backups/stroke_consensus_20261118/wgt_one_hole_v48.py')
+        old=definitions(historical_fixture(ROOT/'repair_backups/stroke_consensus_20261118'/HISTORICAL_CONTROLLER))
         current=definitions(ROOT/'execution_engine.py')
         for name in old:
             if name not in ('read_stroke_glyphs','ocr_text','find_distance_sign','shot_state','run_hole','main'):

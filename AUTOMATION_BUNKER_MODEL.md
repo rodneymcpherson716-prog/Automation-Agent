@@ -41,7 +41,7 @@ in-place changes require replanning.
 
 ## Measurements versus estimates
 
-The unchanged `wgt_calibration/bunker_reference_manual.json` contains the
+The configured bunker calibration reference contains the
 player-reported LW hole-out: 16 yards to the target, selected range 52 yards,
 26% power, +4 feet elevation, 13–15 mph wind, and displayed 40–50% lie.
 Carry is null. Wind direction, carry, roll and impact accuracy are unknown.
@@ -77,7 +77,7 @@ The displayed lie stays uninterpreted. The output includes separate scenarios:
 - If the display means retained effectiveness: divide by the displayed range.
 - If the display means loss: divide by one minus the displayed range.
 
-These scenarios illustrate uncertainty; none establishes WGT semantics or a
+These scenarios illustrate uncertainty; none establishes application behavior or a
 validated confidence interval. A separately supplied explicit loss label gets
 its own linear hypothesis; it does not change the nominal estimate either.
 Even an explicit loss label does not establish that recovery distance scales
@@ -103,7 +103,7 @@ copies cannot mutate the source shot state or the loaded manual reference.
 Offline regressions include a 240-case combination matrix: 4/8/16/32 yards,
 20-30/40-50/70-80/100-100% displayed lies, -4/0/+4 feet elevation, and calm,
 headwind, tailwind, crosswind and diagonal strong-wind cases. They check the
-diagnostic calculation and block together, not simulated success in WGT.
+diagnostic calculation and block together, not simulated success in the target application.
 
 The continuation review ran all 341 offline tests: 340 passed and one historical
 whole-file snapshot assertion rejected the intentional bunker edits. That check

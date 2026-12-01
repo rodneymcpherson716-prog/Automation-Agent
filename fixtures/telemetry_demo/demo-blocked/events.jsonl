@@ -1,0 +1,3 @@
+{"time":"2026-11-28T14:00:00-06:00","event":"shot_attempt_started","shot_id":"demo-blocked:1"}
+{"time":"2026-11-28T14:00:01-06:00","event":"bunker_swing_blocked","shot_id":"demo-blocked:1","reason":"Automatic bunker swing requires calibration","state":{"hole":7,"shot":2,"distance":26,"unit":"yd","mode":"PITCH","lie":"BUNKER","club_name":"SW"},"plan":{"power":null}}
+{"time":"2026-11-28T14:00:02-06:00","event":"session_closed","status":"stopped_unverified","reason":"Automatic bunker swing requires calibration"}

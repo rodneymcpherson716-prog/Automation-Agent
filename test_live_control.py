@@ -8,7 +8,7 @@ import execution_engine as live
 from automation_core import Distance,resolve_target_distance
 from vision_engine import visible_hole_lock
 
-PROJECT=Path(r'Automation-Agent project root')
+PROJECT=Path(__file__).resolve().parent
 DRIVER=Path(__file__).with_name('preflight.png')
 if not DRIVER.is_file():
     DRIVER=PROJECT/'automation_debug/driver_preflight_fixture_20261110.png'
@@ -83,14 +83,14 @@ class LiveReadingTests(unittest.TestCase):
                 patch.object(live,'send') as send:
             api.IsIconic.return_value=False
             api.GetForegroundWindow.side_effect=[20,10]
-            live.activate_wgt(10)
+            live.activate_target_window(10)
             api.SetForegroundWindow.assert_called_once_with(10)
             send.assert_not_called()
 
     def test_f9_prevents_activation(self):
         with patch.object(live,'key_down',return_value=True),patch.object(live,'user32') as api:
             with self.assertRaises(KeyboardInterrupt):
-                live.activate_wgt(10)
+                live.activate_target_window(10)
             api.SetForegroundWindow.assert_not_called()
 
     def test_release_uses_both_native_paths_even_when_sendinput_reports_success(self):

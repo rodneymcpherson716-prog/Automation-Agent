@@ -1,4 +1,4 @@
-# WGT repair and verification
+# Automation repair and verification
 
 The launcher now runs the repaired `execution_engine.py`, backed by the
 testable readers in `automation_core.py`. Direct execution of `automation_compat.py`
@@ -14,8 +14,9 @@ were no syntax errors. The runtime review followed the actual launcher into
 `automation_compat.py`, then compared the V47/V48 one-hole controllers, V43/V44
 putting controllers, V45/V46 calibration/replay, V39-V41 shot recorders,
 the rebuilt swing, distance/putting readers, and saved debug evidence.
-Archived versions were surveyed for usable fixes; this is not a claim that
-every historical script was exercised or every line was audited.
+The review drew on [historical versions](legacy/versions/),
+[backup snapshots](legacy/backups/), and [numbered copies](legacy/duplicates/).
+It covered selected fixes and supporting evidence.
 
 The previous default explicitly refused the final accuracy click and automatic
 putting, despite many later-looking scripts in the directory. Several functions
@@ -71,7 +72,7 @@ were overridden repeatedly. V48 was not connected to the launcher.
 `--check` checks dependencies/recording without capture or mouse input.
 `--observe` reads a screenshot without input; the game must be unobstructed.
 The default attempts one hole with up to 15 strokes, stopping on ambiguity or
-visible completion. Activate the existing WGT window during the eight-second
+visible completion. Activate the existing target application window during the eight-second
 countdown. Press F9 to stop; Ctrl+C also stops from the console. There is no
 automatic restart. Diagnostics go into `automation_debug/accuracy_trace.json`,
 `last_accuracy_meter.png`, and `shot_*.json` after time-critical input ends.
@@ -93,6 +94,6 @@ displayed range. Carry/roll, wind, lie, slope and green speed have not been
 empirically fitted. The saved shot CSV repeats the same results and even
 conflicts on roll distance, so it was not used as a validated calibration set.
 Club wheel behavior and meter timing still require a real observed test.
-With aiming and camera changes forbidden, the bot retains WGT's current aim;
+The automation agent preserves the application’s current aim, so
 it cannot guarantee hole-out on a breaking green or a target aimed elsewhere.
 Unsupported HUD modes and ambiguous screens stop instead of guessing.

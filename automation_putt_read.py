@@ -8,6 +8,8 @@ import numpy as np
 import pyautogui
 import pytesseract
 
+from runtime_compat import TARGET_WINDOW_TITLE, expose_legacy_names
+
 for path in [
     r"C:\Program Files\Tesseract-OCR\tesseract.exe",
     r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe"
@@ -17,8 +19,8 @@ for path in [
         break
 
 
-def find_wgt():
-    for window in pyautogui.getWindowsWithTitle("WGT Golf"):
+def find_target_window():
+    for window in pyautogui.getWindowsWithTitle(TARGET_WINDOW_TITLE):
         if window.width >= 600 and window.height >= 400:
             if not window.isMinimized:
                 return {
@@ -381,17 +383,17 @@ def main():
     print()
 
     with mss.mss() as screen:
-        region = find_wgt()
+        region = find_target_window()
 
         if region is None:
             if len(screen.monitors) < 3:
-                print("WGT window not found.")
+                print("Target application window not found.")
                 return
 
             region = screen.monitors[2]
             print("Checking Monitor 2.")
         else:
-            print("WGT game window found.")
+            print("Target application window found.")
 
         frames = []
 
@@ -428,6 +430,9 @@ def main():
     print("Break:", analyze_break(frames))
     print()
     print("No club, aim, power or swing changed.")
+
+
+expose_legacy_names(globals(), 'find_target_window')
 
 
 if __name__ == "__main__":

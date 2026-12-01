@@ -16,9 +16,11 @@ import uuid
 import cv2
 import numpy as np
 
-from automation_core import consensus, plan_power
+from automation_core import allows_minimum_putt_power, consensus, plan_power
 from terrain_handler import bunker_power_estimate, is_bunker_state
 from shot_store import DATABASE, record_capture
+from telemetry.audit import index_run
+from runtime_compat import related_calibration_path, resolve_runtime_data_path
 from vision.regions import hud_crop
 
 
@@ -39,6 +41,20 @@ UNIT_GLYPH_VARIANTS=[('IN',121,1.,[
  '11001001111','11001000111','11001000111','11001000011'])]
 
 
+# Compact yard label from a saved first-tee badge. Preserve the original
+# yard template for other matching sign layouts.
+COMPACT_YARD_GLYPHS = (
+    '000000000000', '101111100111', '111110110100', '011010010100',
+    '011010010011', '011010010001', '011011110101',
+)
+
+# Blurred FT pair from the compact elevation label on the first tee.
+COMPACT_ELEVATION_FT_GLYPHS = (
+    '011111110', '010000100', '110001100', '111001000',
+    '010001000', '110011000', '110010000',
+)
+
+
 def unit_from_glyphs(patch,sign_width,*,elevation=False):
     if patch.size==0 or not 45<=sign_width<=160:
         return None
@@ -50,6 +66,10 @@ def unit_from_glyphs(patch,sign_width,*,elevation=False):
     variants=[(label,61,0.,rows) for label,rows in UNIT_GLYPHS.items()]
     if elevation and .85<=sign_width/121<=1.15:
         variants+=UNIT_GLYPH_VARIANTS
+    if elevation and 58<=sign_width<=63:
+        variants.append(('FT',60,.55,COMPACT_ELEVATION_FT_GLYPHS))
+    if not elevation and 55 <= sign_width <= 67:
+        variants.append(('YDS', 61, 0., COMPACT_YARD_GLYPHS))
     for label,reference_width,blur,rows in variants:
         template=np.array([[255 if c=='1' else 0 for c in row] for row in rows],np.float32)
         scale=sign_width/reference_width
@@ -62,6 +82,11 @@ def unit_from_glyphs(patch,sign_width,*,elevation=False):
         correlation=cv2.matchTemplate(high,edge,cv2.TM_CCOEFF_NORMED)
         raw=cv2.matchTemplate(gray,template,cv2.TM_CCOEFF_NORMED)
         correlation[raw<.45]=-1
+        if rows is COMPACT_ELEVATION_FT_GLYPHS:
+            # Both letters must align inside the unit field, away from the digits and border.
+            correlation=correlation[round(4*scale):round(9*scale),round(5*scale):round(10*scale)]
+            if correlation.size==0 or correlation.max()<.75:
+                continue
         scores[label]=max(scores.get(label,-1),float(correlation.max()))
     scores=sorted(((score,label) for label,score in scores.items()),reverse=True)
     if not scores or scores[0][0]<.62 or (len(scores)>1 and scores[0][0]-scores[1][0]<.12):
@@ -279,7 +304,7 @@ def quick_putt_badge(frame,sign,ocr,*,elevation_text=None):
     return dict(results[0],recovery='verified_periodic_golfer_stipple') if grayscale_confirmed and results[0]==results[1] else None
 
 
-def _visible_decimal_text(patch,digits):
+def _visible_decimal_text(patch,digits,levels=(200,220)):
     """Recover only the decimal's position from actual separate pixel evidence.
 
     The caller already read every digit in unthresholded grayscale. Require
@@ -289,7 +314,7 @@ def _visible_decimal_text(patch,digits):
     if not re.fullmatch(r'\d{2,5}',digits) or patch.size==0:
         return None
     positions=[]
-    for level in (200,220):
+    for level in levels:
         mask=cv2.inRange(patch,(level,)*3,(255,)*3)
         _,_,stats,_=cv2.connectedComponentsWithStats(mask)
         parts=[tuple(int(v) for v in s) for s in stats[1:] if s[4]>=2]
@@ -306,7 +331,11 @@ def _visible_decimal_text(patch,digits):
         if len(dots)!=1:
             return None
         dot=dots[0]
-        if not (dot[3]<=.30*height and dot[2]<=.45*max(s[2] for s in glyphs)
+        max_dot_width=.45*max(s[2] for s in glyphs)
+        if set(digits)=={'1'}:
+            # The numeral 1 is narrower than the typeface's usual digit width.
+            max_dot_width=max(max_dot_width,.23*height)
+        if not (dot[3]<=.30*height and dot[2]<=max_dot_width
                 and dot[1]>=min(s[1] for s in glyphs)+.65*height):
             return None
         gap=[i for i in range(1,len(glyphs))
@@ -347,7 +376,7 @@ def read_locked_short_putt_distance(frame, sign, rounded_feet, ocr):
     return None
 
 
-def _read_segmented_decimal(patch, ocr):
+def _read_segmented_decimal(patch, ocr, *, decimal_levels=(200,220)):
     readings = []
     for level in (215, 225, 205):
         mask = cv2.inRange(patch, (level,)*3, (255,)*3)
@@ -366,7 +395,7 @@ def _read_segmented_decimal(patch, ocr):
                 break
             digits.append(votes[0])
         if len(digits) == len(glyphs):
-            number = _visible_decimal_text(patch, ''.join(digits))
+            number = _visible_decimal_text(patch, ''.join(digits), decimal_levels)
             if number is not None:
                 readings.append(number)
         if len(readings) == 2:
@@ -379,8 +408,9 @@ def read_stippled_locked_putt(frame, sign, rounded_feet, ocr):
     if not sign or not 1 <= rounded_feet <= 30 or not visible_hole_lock(frame, sign):
         return None
     x, y, w, h = sign
-    distance_patch = frame[y+round(.067*w):y+round(.367*w), x+round(.083*w):x+round(.742*w)]
-    distance = _read_segmented_decimal(distance_patch, ocr)
+    distance_patch = frame[y+round(.042*w):y+round(.367*w), x+round(.083*w):x+round(.742*w)]
+    # The flag can join a digit at the lower mask threshold.
+    distance = _read_segmented_decimal(distance_patch, ocr, decimal_levels=(215,225))
     # The independent hole HUD supplies the rounded feet and unit. The
     # adjacent lock associates that printed measurement with this badge.
     if distance is None or abs(distance-rounded_feet) > .5:
@@ -792,7 +822,7 @@ class PowerCalibration:
             import csv
             with Path(legacy_csv).open(newline='',encoding='utf-8-sig') as f:
                 count=sum(1 for _ in csv.DictReader(f))
-        reference_path=Path(path).parent/'bunker_reference_manual.json'
+        reference_path=related_calibration_path(path, 'bunker_reference_manual.json')
         reference=None
         if reference_path.is_file():
             reference=json.loads(reference_path.read_text(encoding='utf-8-sig'))
@@ -915,15 +945,17 @@ class PowerCalibration:
             model=f'contextual empirical interpolation ({len(samples)} independent shots)'
         else:
             p=effective/state['club_range']
-        if p<.025 and not for_selection:
+        minimum_putt = p<.025 and not for_selection and allows_minimum_putt_power(state)
+        if p<.025 and not for_selection and not minimum_putt:
             raise ValueError('Adjusted power too low for selected range')
         tee=(state.get('shot')==1 and state['mode']=='FULL' and state.get('lie')=='TEE')
-        power=1. if tee and not for_selection else min(.99,p)
+        power=1. if tee and not for_selection else .025 if minimum_putt else min(.99,p)
         return dict(power=power,unclipped_power=p,effective_distance=round(effective,3),model=model,
                     correction=correction,legacy_rows_not_fitted=self.legacy_count,
                     crosswind_mph=round(wind['screen_dx']*wind['mean_mph'],2),
                     aim_adjustment=False,calibration_points=len(samples or []),
                     clipped_to_full=(p>.99),tee_full_power=tee and not for_selection,
+                    minimum_putt_power=minimum_putt,
                     strategy_target=d,lie=state.get('lie'),
                     policy='100% verified first tee shot' if tee else 'distance/conditions')
 
@@ -987,12 +1019,15 @@ class Session:
         self.events_file=(self.path/'events.jsonl').open('a',encoding='utf-8',buffering=1)
         self.console_file=(self.path/'console.log').open('a',encoding='utf-8',buffering=1)
         self.status='started'
+        self.audit_pending=False
         self.meter_frames=deque(maxlen=100)
         self.console_pending=[]
         self.event('session_started',path=str(self.path),input_sent=False)
 
     def event(self,event,**data):
         self.events_file.write(json.dumps(dict(time=datetime.now().astimezone().isoformat(),event=event,**data),default=str)+'\n')
+        if event == 'shot_attempt_started':
+            self.audit_pending = True
 
     def shot_stage(self, stage, *, label=None, **data):
         data=dict(screen_id=getattr(self,'screen_id',None),**data)
@@ -1046,7 +1081,7 @@ class Session:
         if capture.get('verification', {}).get('before_tigerwould52_turn') is not True:
             return
         try:
-            record_capture(self.root / DATABASE, self.path / f'{name}.json', capture)
+            record_capture(resolve_runtime_data_path(self.root, DATABASE.name), self.path / f'{name}.json', capture)
         except (OSError, TypeError, ValueError, sqlite3.Error) as exc:
             self.event('sqlite_shot_write_failed', shot_id=capture.get('shot_id'), reason=str(exc))
 
@@ -1072,6 +1107,11 @@ class Session:
             (self.path/'result.json').write_text(json.dumps(result,indent=2),encoding='utf-8')
             (self.root/'automation_debug'/'latest_run.json').write_text(json.dumps(result,indent=2),encoding='utf-8')
             self.flush_console()
+            if self.audit_pending:
+                try:
+                    index_run(resolve_runtime_data_path(self.root, DATABASE.name), self.path)
+                except (OSError, sqlite3.Error) as exc:
+                    self.event('sqlite_audit_write_failed', reason=str(exc))
         finally:
             self.events_file.close()
             self.console_file.close()

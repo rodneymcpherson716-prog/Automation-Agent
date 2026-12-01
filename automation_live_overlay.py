@@ -10,11 +10,13 @@ import numpy as np
 import pyautogui
 import pytesseract
 
+from runtime_compat import expose_legacy_names, is_target_window
+
 
 # ============================================================
-# WGT LIVE OVERLAY ASSISTANT
+# AUTOMATION LIVE OVERLAY ASSISTANT
 # ------------------------------------------------------------
-# - Captures the exact "WGT Golf" window, including negative
+# - Captures the window with the exact application title, including negative
 #   monitor coordinates.
 # - Displays calculations ON TOP OF THE GAME instead of hiding
 #   them in the VS Code terminal.
@@ -30,7 +32,7 @@ DEBUG_DIR = Path("automation_debug")
 pyautogui.FAILSAFE = True
 
 
-def get_wgt_window():
+def get_target_window():
     matches = []
 
     try:
@@ -42,7 +44,7 @@ def get_wgt_window():
         try:
             title = (win.title or "").strip()
 
-            if title.lower() != "wgt golf":
+            if not is_target_window(title, strip=False):
                 continue
 
             if int(win.width) < 700 or int(win.height) < 450:
@@ -61,7 +63,7 @@ def get_wgt_window():
     )
 
 
-def capture_wgt(win):
+def capture_target_window(win):
     monitor = {
         "left": int(win.left),
         "top": int(win.top),
@@ -213,7 +215,7 @@ def parse_elevation_ft(texts):
 def parse_green_speed(texts):
     joined = "\n".join(texts).upper()
 
-    # If WGT exposes a numeric green-stimp value, prefer it.
+    # If the target application exposes a numeric green-stimp value, prefer it.
     match = re.search(
         r"(?:GREEN|STIMP)[^\d]{0,12}(\d+(?:\.\d+)?)",
         joined,
@@ -298,14 +300,14 @@ def calculate_full_shot(distance_ft, elevation_ft):
 class Overlay:
     def __init__(self):
         self.root = tk.Tk()
-        self.root.title("WGT Assistant")
+        self.root.title("Automation Assistant")
         self.root.attributes("-topmost", True)
         self.root.configure(bg="#111111")
         self.root.resizable(False, False)
 
         self.title = tk.Label(
             self.root,
-            text="WGT ASSISTANT",
+            text="AUTOMATION ASSISTANT",
             font=("Segoe UI", 15, "bold"),
             fg="white",
             bg="#111111",
@@ -379,7 +381,7 @@ class Overlay:
 
         self.status = tk.Label(
             self.root,
-            text="Looking for WGT Golf...",
+            text="Looking for the target application...",
             font=("Segoe UI", 9),
             fg="#bbbbbb",
             bg="#111111",
@@ -399,7 +401,7 @@ class Overlay:
 
     def place_next_to_game(self, win):
         try:
-            # Put overlay inside the top-right portion of the WGT monitor.
+            # Put overlay inside the top-right portion of the display that contains the target application window.
             x = int(win.left + win.width - 365)
             y = int(win.top + 85)
 
@@ -427,11 +429,11 @@ class Overlay:
 
     def update(self):
         try:
-            win = get_wgt_window()
+            win = get_target_window()
 
             if win is None:
                 self.status.config(
-                    text="WGT Golf window not found."
+                    text="Target application window not found."
                 )
 
                 self.root.after(
@@ -444,11 +446,11 @@ class Overlay:
                 win
             )
 
-            img = capture_wgt(
+            img = capture_target_window(
                 win
             )
 
-            # Broad reading areas based on actual WGT UI:
+            # Broad reading areas based on actual application UI:
             top_right = crop_norm(
                 img,
                 0.72, 0.02,
@@ -557,7 +559,7 @@ class Overlay:
                 self.status.config(
                     text=(
                         "The overlay is live. Waiting for a readable "
-                        "distance value from the WGT HUD."
+                        "distance value from the application HUD."
                     )
                 )
             elif putting:
@@ -574,7 +576,7 @@ class Overlay:
                 self.status.config(
                     text=(
                         "Live calculation updated automatically. "
-                        "Make the putt in WGT when ready."
+                        "Make the putt in the target application when ready."
                     )
                 )
             else:
@@ -624,6 +626,9 @@ class Overlay:
 
     def run(self):
         self.root.mainloop()
+
+
+expose_legacy_names(globals(), 'get_target_window', 'capture_target_window')
 
 
 if __name__ == "__main__":

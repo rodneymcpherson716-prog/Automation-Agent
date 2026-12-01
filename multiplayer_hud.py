@@ -6,6 +6,8 @@ import re
 import cv2
 import numpy as np
 
+from runtime_compat import TEAM_HUD_READER_ID
+
 BASE=(1288,728)
 
 
@@ -76,7 +78,7 @@ class TeamHudReader:
         self.spec=spec
         self.templates=[]
         self.cache=OrderedDict()
-        if spec.get('format')!='ALTERNATE_SHOT' or spec.get('reader')!='wgt_team_hud_v1':
+        if spec.get('format')!='ALTERNATE_SHOT' or spec.get('reader')!=TEAM_HUD_READER_ID:
             raise ValueError('Unknown multiplayer HUD calibration')
         for item in spec.get('roster_templates',[]):
             path=(self.root/item['file']).resolve()
@@ -237,4 +239,4 @@ class TeamHudReader:
                     turn_state=phase,seconds_left=seconds,shot_label=label,roster=recognized,
                     ready_controls=ready,confidence=score,
                     raw=dict(banner=banner_raw,active_fields=readings,geometry=meta),
-                    source='wgt_team_hud_v1')
+                    source=TEAM_HUD_READER_ID)

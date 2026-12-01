@@ -7,6 +7,8 @@ import numpy as np
 import pyautogui
 import pytesseract
 
+from runtime_compat import expose_legacy_names, is_target_window
+
 
 TESSERACT = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 pytesseract.pytesseract.tesseract_cmd = TESSERACT
@@ -14,13 +16,13 @@ pytesseract.pytesseract.tesseract_cmd = TESSERACT
 SCAN_DELAY = 0.5
 
 
-def get_wgt_window():
+def get_target_window():
     windows = []
 
     for window in pyautogui.getAllWindows():
         try:
             if (
-                (window.title or "").strip().lower() == "wgt golf"
+                is_target_window(window.title or "")
                 and window.width >= 700
                 and window.height >= 450
             ):
@@ -37,7 +39,7 @@ def get_wgt_window():
     )
 
 
-def capture_wgt(window):
+def capture_target_window(window):
     monitor = {
         "left": int(window.left),
         "top": int(window.top),
@@ -179,12 +181,12 @@ def calculate_putt(
 
 
 def read_putt():
-    window = get_wgt_window()
+    window = get_target_window()
 
     if window is None:
         return None
 
-    image = capture_wgt(
+    image = capture_target_window(
         window
     )
 
@@ -236,7 +238,10 @@ def read_putt():
 
 print()
 print("=" * 60)
-print("WGT PUTTING ASSISTANT")
+expose_legacy_names(globals(), 'get_target_window', 'capture_target_window')
+
+
+print("AUTOMATION PUTTING ASSISTANT")
 print("=" * 60)
 print("CTRL+C to stop.")
 print()
@@ -249,7 +254,7 @@ try:
 
         if data is None:
             print(
-                "Waiting for WGT Golf..."
+                "Waiting for the target application..."
             )
 
             time.sleep(1)
@@ -292,5 +297,5 @@ try:
 except KeyboardInterrupt:
     print()
     print(
-        "WGT putting assistant stopped."
+        "Putting assistant stopped."
     )

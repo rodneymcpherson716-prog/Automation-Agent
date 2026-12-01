@@ -7,13 +7,16 @@ import execution_engine as live
 from context_manager import ContextObserver,GameCoordinator,text_data
 from multiplayer_hud import TeamHudReader
 from game_state import turn_permission
+from runtime_compat import resolve_calibration_path
+from fixture_support import historical_fixture
 
 ROOT=Path(__file__).parent
 class MultiplayerHudTests(unittest.TestCase):
  @classmethod
  def setUpClass(cls):
   live.setup()
-  cls.spec=json.loads((ROOT/'wgt_calibration/alternate_shot_v1/profile.candidate.json').read_text())
+  profile=historical_fixture(resolve_calibration_path(ROOT, 'alternate_shot_v1/profile.candidate.json'))
+  cls.spec=json.loads(profile.read_text())
   def ready(im):
    h,w=im.shape[:2];r=dict(left=0,top=0,width=w,height=h)
    return live.ready_meter(im,r) is not None and live.swing_button(im,r) is not None
