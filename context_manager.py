@@ -141,10 +141,14 @@ def solo_header_layout(frame):
     bottom rule are outside the name/shot glyphs; a team roster's highlighted
     row or scenery cannot supply this full panel geometry.
     """
-    image=cv2.resize(frame,(1288,728),interpolation=cv2.INTER_AREA)
-    navy=np.max(np.abs(image.astype(np.int16)-np.array([71,50,23])),axis=2)<=12
-    return all(navy[y1:y2,x1:x2].mean()>=.90 for x1,y1,x2,y2 in
-               ((1072,44,1075,74),(1072,72,1210,74),(1190,44,1220,47)))
+    image = cv2.resize(frame, (1288, 728), interpolation=cv2.INTER_AREA)
+    navy = np.max(np.abs(image.astype(np.int16)-np.array([71,50,23])), axis=2) <= 12
+    regions = ((1072,44,1075,74), (1072,72,1210,74), (1190,44,1220,47))
+    # The title bar can shift the rendered panel by a couple of normalized
+    # pixels in resized windows. Require all three strips at the same offset.
+    offsets = (0,) if frame.shape[:2] == (728, 1288) else (0, 1, -1, 2, -2)
+    return any(all(navy[y1+offset:y2+offset, x1:x2].mean() >= .90 for x1,y1,x2,y2 in regions)
+               for offset in offsets)
 
 
 def text_data(patch,psm):
@@ -396,14 +400,15 @@ class ContextObserver:
                     if hud.get(key) is not None:
                         context[key]=hud[key]
                         context['confidence'][key]=hud['confidence']
+        fixed_solo_panel = (self.solo_confirmed and hud is None and state.get('player') is True
+                            and solo_header_layout(frame))
         for region,bounds in self.regions.items():
             # The explicitly selected solo HUD has a fixed account/stroke
             # panel. Scanning scenery for labelled multiplayer facts consumes
             # the entire freshness budget and cannot establish a solo roster.
             # Current team geometry and the watching banner still veto input.
             # Optional hazard/concession/stat attribution stays unverified.
-            if (self.solo_confirmed and hud is None and state.get('player') is True
-                    and solo_header_layout(frame) and region not in ('lie','watch_banner')):
+            if fixed_solo_panel and region not in ('lie','watch_banner'):
                 continue
             if hud is not None and region in ('match_header','players_turn','turn_header','watch_banner'):
                 continue

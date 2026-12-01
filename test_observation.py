@@ -12,6 +12,7 @@ import numpy as np
 import vision_engine as obs
 import execution_engine as live
 from automation_core import detect_meter, meter_rect, yellow_power, green_front
+from context_manager import solo_header_layout
 from runtime_compat import resolve_calibration_path
 
 FIXTURES=Path(__file__).resolve().parent
@@ -149,6 +150,25 @@ class CurrentScreenTests(unittest.TestCase):
         hidden_unit = badge.copy()
         hidden_unit[8:24, 43:58] = badge[22, 50]
         self.assertIsNone(live.read_sign_distance(hidden_unit, sign))
+
+    def test_smaller_first_tee_hud_reads_the_badge_and_complete_club_label(self):
+        frame = cv2.imread(str(FIXTURES/'fixtures/compact_first_tee_hud.png'))
+        self.assertIsNotNone(frame)
+        state = live.shot_state(frame)
+        self.assertEqual((state['distance'], state['unit']), (282, 'yd'))
+        self.assertEqual((state['club_name'], state['club_range'], state['club_unit']), ('9I', 115, 'yd'))
+
+        x, y, w, h = state['sign']
+        hidden_unit = frame[y:y+h, x:x+w].copy()
+        hidden_unit[10:19, 41:53] = hidden_unit[19, 45]
+        self.assertIsNone(live.read_sign_distance(hidden_unit, (0, 0, w, h)))
+
+    def test_resized_solo_header_requires_all_three_border_strips(self):
+        frame = cv2.imread(str(FIXTURES/'fixtures/compact_first_tee_hud.png'))
+        self.assertIsNotNone(frame)
+        self.assertTrue(solo_header_layout(frame))
+        frame[67:74, 1010:1158] = 0
+        self.assertFalse(solo_header_layout(frame))
 
     def test_unit_glyph_fallback_rejects_uniform_and_missing_labels(self):
         self.assertIsNone(obs.unit_from_glyphs(np.zeros((16,18,3),np.uint8),61))

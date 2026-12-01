@@ -1,157 +1,135 @@
 # Automation Agent
 
-**Production-oriented Python automation, computer vision, and reliability engineering**
+A Python automation framework demonstrating computer vision, workflow orchestration, state detection, automated testing, and software engineering best practices.
 
-Automation Agent is a supervised Windows desktop automation system that observes application state, validates turn and shot evidence, recommends a club and power plan, and can execute a guarded golf stroke. It also preserves telemetry and evidence for review after each attempt.
+**Highlights**
 
-The project demonstrates a controlled automation architecture with:
+- Modular automation and state-management architecture
+- Computer vision for screen capture and state recognition
+- Workflow orchestration and fail-closed input guards
+- SQLite-backed telemetry and result tracking
+- Automated unit and integration coverage
+- Error recovery and repeatable diagnostic evidence
 
-- Screen capture and OCR-based state detection
-- Turn, window, focus, geometry, and emergency-stop guards
-- Bunker, short-game, putting, and shot-pipeline decision logic
-- Verified result capture and unknown/unverified outcome handling
-- SQLite and JSON telemetry with replay, audit, analytics, and export
-- Offline regression tests that block real capture and native input
-- A migration path from historical monolithic scripts to named packages
+The telemetry demo shows how the controller's decisions can be reviewed after a run. It includes a blocked bunker shot, a holed putt, a verified miss, and a putt whose outcome could not be verified.
 
-> This is a supervised research and engineering project, not an unattended game bot. Live input remains explicit and user-controlled.
+## Try the offline demo
 
-## Engineering highlights
+From the repository root, use Python 3.11 or later. The demo uses the Python standard library and synthetic evidence.
 
-| Area | Implementation |
-| --- | --- |
-| Safety and control flow | Foreground/window checks, F9 emergency stop, pre-input verification, and explicit blocked/unverified states |
-| Computer vision | MSS capture, OpenCV processing, Tesseract OCR, calibrated regions, and putt trajectory evidence |
-| Application state | Turn ownership, format detection, readiness checks, shot clock handling, and result verification |
-| Decisioning | Club recommendations, wind and elevation adjustments, spin advice, bunker logic, and shadow learning |
-| Persistence | SQLite repositories, relational services, shot artifacts, replayable session logs, and idempotent telemetry |
-| Reliability | Synthetic fixtures, native-I/O guards, transaction tests, replay tests, and offline discovery |
-
-## Repository layout
-
-```text
-agent/                 Shot-pipeline orchestration
-caddie/                Club and shot recommendation logic
-database/              SQLAlchemy models, repositories, services, and schema
-telemetry/             Typed events, SQLite storage, replay, analytics, exports
-vision/                Image/OCR readers and calibration tools
-exceptions/            Repository and domain error definitions
-fixtures/              Synthetic, replayable test evidence
-tests                  test_*.py modules at the repository root
-execution_engine.py    Live Windows controller entry point
-main.py                Manual caddie entry point
-run_offline_tests.py   Offline suite runner with native I/O blocked
-legacy/                Historical versioned scripts retained for reference
-archive/               Explicit historical backups and repair snapshots
-docs                   Architecture and operational guides at repository root
-```
-
-## Quick start: offline telemetry
-
-Python 3.11 or later is recommended.
-
-```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-
+~~~powershell
 $demoDb = Join-Path $env:TEMP ("automation-agent-demo-" + [guid]::NewGuid() + ".sqlite3")
 python -m telemetry --database $demoDb replay --runs fixtures/telemetry_demo
-python -m telemetry --database $demoDb summary
-python -m telemetry --database $demoDb putts
 python -m telemetry --database $demoDb audit --run-id demo-blocked
+python -m telemetry --database $demoDb putts
 python -m telemetry --database $demoDb events --event-type decision --format csv
-```
+python -m telemetry --database $demoDb summary
+python -B -m unittest -v test_telemetry
+~~~
 
-Run the guarded controller regressions:
+The first replay imports two completed shot captures and 18 audit events. The 5-foot and 10-foot bands each have one verified sample. The 20-foot band has one unknown outcome and an empty make rate. Replaying into the same database reports the existing rows.
 
-```powershell
-.\.venv\Scripts\python.exe -B run_offline_tests.py
-```
+## Record telemetry from Python
 
-The offline runner patches MSS capture and Windows input APIs. Any attempt to reach real capture or native input fails the test and is reported as a blocked attempt.
+~~~python
+from telemetry import DecisionTelemetry, SQLiteTelemetryRecorder, TelemetryRepository
 
-## Manual caddie
+repository = TelemetryRepository("demo_telemetry.sqlite3")
+recorder = SQLiteTelemetryRecorder(repository)
+recorder.record_decision(
+    DecisionTelemetry(
+        decision_id="decision-001",
+        round_id="round-001",
+        shot_id="shot-001",
+        recommendation_type="shot_plan",
+        inputs={"distance_yards": 162.3, "lie": "fairway"},
+        recommendation={"club": "7I", "power_pct": 94.5, "spin": "backspin"},
+    )
+)
 
-```powershell
-.\.venv\Scripts\python.exe -m main
-.\.venv\Scripts\python.exe -m main --image path\to\screenshot.png
-.\.venv\Scripts\python.exe -m main --capture
-```
+events = repository.list_events(round_id="round-001")
+recent_failures = repository.get_recent_failures()
+~~~
 
-Recording a played shot is optional and requires an explicit confirmation.
+The recorder also accepts `ShotTelemetry`, `PuttTelemetry`, and `ExecutionTelemetry`. Event IDs and UTC timestamps are generated by default. Reuse the same event ID when retrying a write. Use `None` for observations the caller could not verify. The [API and evidence flow](SYSTEM_ARCHITECTURE.md#telemetry-api) explains the units and how controller logs reach the recorder.
 
-## Live Windows controller
+## Analyze and export telemetry
 
-Install the controller dependencies and Tesseract OCR:
+~~~python
+from telemetry import TelemetryAnalytics, TelemetryExporter, TelemetryRepository
 
-```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\start_agent.cmd --check
-```
+repository = TelemetryRepository("demo_telemetry.sqlite3")
+analytics = TelemetryAnalytics(repository)
+metrics = analytics.performance_metrics()
+seconds_per_shot = analytics.average_execution_time()
+sand_leave_yards = analytics.sand_shot_accuracy()
 
-With the target application visible and brought to the foreground:
+exporter = TelemetryExporter(repository)
+exporter.export_csv("exports/telemetry.csv")
+exporter.export_round("round-001", "exports/round-001.json")
+~~~
 
-```powershell
-.\start_agent.cmd --observe
-.\start_agent.cmd --solo-confirmed --timeout 120
-.\start_agent.cmd
-```
-
-`F9` is the emergency stop. Live execution also stops on focus loss, window movement or resize, an unverified turn, or a missing/ambiguous calibration. Never use the controller unattended.
-
-See [AUTOMATION_CONTROLLED_TEST.md](AUTOMATION_CONTROLLED_TEST.md) for the current guarded testing procedure.
+Record the same `round_id` and `shot_id` on a decision and its shot to correlate them. For locally recorded events, the default timestamp is UTC. The [metric definitions](SYSTEM_ARCHITECTURE.md#performance-metrics) explain which observations count toward each average.
 
 ## Architecture
 
-```mermaid
+~~~mermaid
 flowchart LR
-    Capture[Screen capture] --> Observe[HUD and meter observation]
-    Observe --> Verify[Turn and readiness verification]
-    Verify --> Plan[Club and power planning]
-    Plan --> Guard[Pre-input safety checks]
-    Guard --> Execute[Windows input]
-    Execute --> Evidence[Result verification]
-    Verify --> Audit[Decision telemetry]
+    Screen[Screen capture] --> Read[HUD and state extraction]
+    Read --> Validate[Turn and readiness checks]
+    Validate --> Plan[Club and power planning]
+    Plan --> Guard[Pre-input checks]
+    Guard --> Stroke[Stroke execution]
+    Stroke --> Result[Result verification]
+    Validate --> Audit[Decision audit]
     Plan --> Audit
     Guard --> Audit
-    Evidence --> Audit
-    Audit --> Storage[SQLite and export]
-```
+    Result --> Audit
+    Audit --> Reports[SQLite and reports]
+~~~
 
-Detailed design, recovery behavior, telemetry contracts, and evidence rules are documented in [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md).
+- **Vision and calibration** use MSS captures, OpenCV, Tesseract OCR, and saved references for HUD and meter readings.
+- **Execution controls** check turn ownership, focus, window geometry, and shot readiness. F9 stops the live controller. An interrupted swing requires fresh verification.
+- **Decision audit** links shot plans, blocks, input milestones, and result evidence by shot ID. Replay recovers the SQLite index from run files.
+- **Putt diagnostics** report make rates and sample counts around 5, 10, and 20 feet. Break and miss direction are reported when verified evidence is available.
 
-## Testing
+## Live controller and full suite
 
-```powershell
-python -B -m unittest -v test_telemetry
-python -B run_offline_tests.py test_shot_pipeline test_calibration_profiles test_shot_capture
-python -B run_offline_tests.py
-```
+The Windows controller uses Python 3.11 or later and the Tesseract OCR executable. From the repository root, create and provision the local environment.
 
-`requirements-dev.txt` adds coverage tooling:
+~~~powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\start_agent.cmd --check
+~~~
 
-```powershell
-python -m pip install -r requirements-dev.txt
-python -m coverage run run_offline_tests.py
-python -m coverage report
-```
+Open a Solo nine-hole round in WGT and leave the game at hole 1, stroke 1. Run this from the repository root.
 
-Tests cover transaction rollback, replay idempotence, unknown outcomes, calibration fallback, shot-capture attribution, putt evidence, and the native-I/O boundary.
+~~~powershell
+.\start_agent.cmd 9
+~~~
 
-## Documentation
+The launcher brings WGT forward and verifies the first tee before playing. Keep WGT in the foreground and press F9 to stop.
 
-- [System architecture](SYSTEM_ARCHITECTURE.md)
-- [Database schema](DATABASE_SCHEMA.md)
-- [Repository audit](REPOSITORY_AUDIT.md)
-- [Migration plan](MIGRATION_PLAN.md)
-- [Contributing](CONTRIBUTING.md)
+With the golf window visible, `.\start_agent.cmd --observe` reads the HUD without sending input or needing a manual stroke recording. Add `--solo-confirmed` to perform the controller's fresh, read-only Solo turn check; the target window must remain in the foreground, and any unmet permission is reported as blocked without sending input. If `--check` reports a missing stroke recording, run the following command, focus the game, and perform one manual stroke with its accuracy click. Then rerun `--check`.
+
+~~~powershell
+.\.venv\Scripts\python.exe -m vision.calibration.stroke
+~~~
+
+Use `--timeout 120` when you need a longer window to switch focus and begin. Keep WGT in the foreground from the meter press through the accuracy click.
+
+The [controlled test guide](AUTOMATION_CONTROLLED_TEST.md) describes format calibration and live safeguards. The [shot clock notes](AUTOMATION_PRACTICE_CLOCK.md) describe the 60-second alternate-shot budget and 90-second default simulated solo clock.
+
+The [putt evidence setup](SYSTEM_ARCHITECTURE.md#putt-evidence-calibration) explains how to enable measured break and miss direction for a reviewed fixed-camera view. The bundled relational schema can initialize a new manual-caddie database. Run `.\.venv\Scripts\python.exe -m main` to try the sample.
+
+## Project documentation
+
+- [System architecture and recovery](SYSTEM_ARCHITECTURE.md)
+- [SQLite schema and replay](DATABASE_SCHEMA.md)
+- [Contributing and test commands](CONTRIBUTING.md)
 - [Roadmap](ROADMAP.md)
-- [Controlled test procedure](AUTOMATION_CONTROLLED_TEST.md)
-
-## Professional context
-
-This repository is suitable for review as a software engineering and cybersecurity-adjacent portfolio project: it emphasizes least-privilege operation, explicit safety boundaries, fail-closed verification, auditability, data integrity, and reproducible testing.
 
 ## Author
 
-**James McPherson** - software engineering, cybersecurity, infrastructure, automation, and systems reliability.
+**James McPherson** is a cybersecurity and technology professional with an interest in automation, systems engineering, infrastructure, and security-focused software development.

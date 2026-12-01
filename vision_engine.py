@@ -48,6 +48,12 @@ COMPACT_YARD_GLYPHS = (
     '011010010011', '011010010001', '011011110101',
 )
 
+# The same yard label rendered at the smaller 57px badge scale.
+SMALL_YARD_GLYPHS = (
+    '0000000000000', '0101111001000', '0011110111000', '0011110101100',
+    '0010110100100', '0010111111100', '0000000000000',
+)
+
 # Blurred FT pair from the compact elevation label on the first tee.
 COMPACT_ELEVATION_FT_GLYPHS = (
     '011111110', '010000100', '110001100', '111001000',
@@ -70,6 +76,8 @@ def unit_from_glyphs(patch,sign_width,*,elevation=False):
         variants.append(('FT',60,.55,COMPACT_ELEVATION_FT_GLYPHS))
     if not elevation and 55 <= sign_width <= 67:
         variants.append(('YDS', 61, 0., COMPACT_YARD_GLYPHS))
+    if not elevation and 55 <= sign_width <= 59:
+        variants.append(('YDS', 57, .55, SMALL_YARD_GLYPHS))
     for label,reference_width,blur,rows in variants:
         template=np.array([[255 if c=='1' else 0 for c in row] for row in rows],np.float32)
         scale=sign_width/reference_width
@@ -87,6 +95,8 @@ def unit_from_glyphs(patch,sign_width,*,elevation=False):
             correlation=correlation[round(4*scale):round(9*scale),round(5*scale):round(10*scale)]
             if correlation.size==0 or correlation.max()<.75:
                 continue
+        if rows is SMALL_YARD_GLYPHS and correlation.max() < .75:
+            continue
         scores[label]=max(scores.get(label,-1),float(correlation.max()))
     scores=sorted(((score,label) for label,score in scores.items()),reverse=True)
     if not scores or scores[0][0]<.62 or (len(scores)>1 and scores[0][0]-scores[1][0]<.12):
@@ -694,6 +704,28 @@ def read_conditions(frame,sign,ocr,crop,verified_badge=None,numeric_reader=None,
                     if re.fullmatch('[2-9][I1L]',clean):
                         irons.append(clean[0]+'I')
                 club_name=consensus(irons)
+            if club_name is None and glyph_ocr is not None:
+                # A narrow I can distort OCR of the adjacent digit. Require
+                # a visible vertical suffix and read the isolated digit.
+                mask = cv2.inRange(patch, (140,)*3, (255,)*3)
+                _, _, components, _ = cv2.connectedComponentsWithStats(mask)
+                glyphs = sorted((row for row in components[1:] if row[3] >= .55*patch.shape[0]),
+                                key=lambda row: row[0])
+                if len(glyphs) == 2:
+                    x, y, w, h, _ = glyphs[0]
+                    _, suffix_y, suffix_w, suffix_h, suffix_area = glyphs[1]
+                    if (.4*h <= w <= h and abs(y-suffix_y) <= 1 and abs(h-suffix_h) <= 1
+                            and suffix_w <= .3*suffix_h and suffix_area >= .8*suffix_w*suffix_h):
+                        gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
+                        digit = 255 - gray[max(0,y-1):y+h+1, max(0,x-2):x+w+1]
+                        digit = cv2.copyMakeBorder(digit, 4, 4, 4, 4, cv2.BORDER_CONSTANT, value=255)
+                        digit = cv2.resize(digit, None, fx=10, fy=10, interpolation=cv2.INTER_CUBIC)
+                        texts = [glyph_ocr(digit, f'--psm {psm} -c tessedit_char_whitelist=23456789').strip()
+                                 for psm in (8,10,13)]
+                        raw['club_iron_digit'] = texts
+                        votes = [text for text in texts if re.fullmatch('[2-9]', text)]
+                        if len(votes) >= 2 and len(set(votes)) == 1:
+                            club_name = votes[0] + 'I'
     if club_name is None:
         wider=ocr(hud_crop(frame,'club',(.073,.938,.130,.967),crop),modes=(6,7),scale=7)
         raw['club_name_wide']=wider

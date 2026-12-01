@@ -1,4 +1,5 @@
 import json
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock,patch
@@ -7,6 +8,7 @@ import unittest
 import cv2
 import numpy as np
 import execution_engine as live
+from fixture_support import TEST_STROKE
 from vision_engine import Session,quick_putt_badge,read_putter_range
 from round_manager import scorecard,run_round,continue_to_tee,next_hole
 import test_putt_freshness as freshness_tests
@@ -127,6 +129,35 @@ class NineHoleTests(unittest.TestCase):
         self.assertEqual(advance.call_count,8)
         self.assertEqual([call.kwargs['expected_start'] for call in controller.run_hole.call_args_list],
                          [None]+[{'hole':hole,'shot':1} for hole in range(11,19)])
+
+    def test_short_launch_activates_the_window_and_requires_the_first_tee(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        rect = dict(left=0, top=0, width=1217, height=688)
+        with patch.multiple(live, ROOT=root, DEBUG=root/'automation_debug', RECORD=TEST_STROKE,
+                            POWER_OBSERVATIONS=live.POWER_OBSERVATIONS), \
+                patch.object(live, 'ShadowLearning'), patch.object(live, 'capture'), \
+                patch.object(live.mss, 'MSS', return_value=nullcontext()), \
+                patch.object(live, 'find_target_window', return_value=42) as find, \
+                patch.object(live, 'activate_target_window') as activate, \
+                patch.object(live, 'rect_of', return_value=rect), patch.object(live, 'display_id'), \
+                patch.object(live, 'Safety') as safety, \
+                patch.object(live, 'user32'), patch.object(live, 'diagnostic_state'), \
+                patch.object(live, 'clicklock_disabled', return_value=nullcontext()), \
+                patch('round_manager.run_round', return_value={'outcome': 'round_complete'}) as run:
+            self.assertEqual(live.main(['9', '--countdown', '0']), 0)
+        find.assert_called_once_with(include_minimized=True)
+        activate.assert_called_once_with(42)
+        self.assertIsNone(safety.return_value.deadline)
+        self.assertEqual(run.call_args.args[5:], (9, 15))
+        self.assertEqual(run.call_args.kwargs['expected_start'], {'hole': 1, 'shot': 1})
+
+    def test_starting_tee_cannot_count_an_existing_completion(self):
+        game = Mock(completed=True)
+        with patch.object(live, 'GAME', game), patch.object(live, 'park_on_meter'), \
+                patch.object(live, 'stable_state') as ready:
+            with self.assertRaisesRegex(RuntimeError, 'starting tee must be verified'):
+                live.run_hole(Mock(), None, {}, None, expected_start={'hole': 1, 'shot': 1})
+        ready.assert_not_called()
 
     def test_wrong_completion_cannot_advance_after_verified_tee(self):
         game=SimpleNamespace(completed=False,completed_hole=None)

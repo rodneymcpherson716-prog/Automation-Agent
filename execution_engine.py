@@ -870,9 +870,14 @@ def read_sign_distance(frame, sign):
     elif neutral_value is not None:
         value=neutral_value
     elif glyph_unit_used:
-        # Faded units indicate the same transparency can erase trailing
-        # digits. Require the complete colour-isolated number in this case.
-        return None
+        # Small badges can defeat whole-row OCR even when all digits are
+        # distinct. Keep the independently verified unit and require matching
+        # reads of the isolated digits across separate text thresholds.
+        if unit != 'yd' or not 55 <= w <= 67:
+            return None
+        value = read_segmented_distance(numeric)
+        if value is None:
+            return None
     if value is None:
         value=read_segmented_distance(numeric)
     elif value==1 and unit=='yd':
@@ -1095,6 +1100,15 @@ def shot_state(frame, conditions=True, target_source=None):
                 number=candidate
         if number is not None and unit:
             club=Distance(number,unit)
+    if club is not None and club.unit == 'yd' and 10 <= club.value < 100 and club.value == int(club.value):
+        # The narrow range crop can drop the leading digit. Only revisit it
+        # when the wider club crop actually shows a possible full number.
+        suffix = str(int(club.value))
+        longer = {int(value) for text in club_texts for value in re.findall(r'\b[1-3]\d{2}\b', text)
+                  if value.endswith(suffix)}
+        if longer:
+            number = read_segmented_distance(crop(frame,(.137,.938,.172,.966)))
+            club = Distance(number,'yd') if number in longer or number == club.value else None
     hole_distances=ocr_variants(crop(frame,(.135,.058,.178,.095)),modes=(6,7),scale=5)
     hole_distance=consensus([parse_distance(re.sub(r'(?:YOS|VOS|YD5|Y0S)\b','YDS',t)) for t in hole_distances])
     if hole_distance is None:
@@ -1810,6 +1824,8 @@ def run_hole(safety, sct, rect, reference, max_shots=15, one_shot=False, *, bunk
         if not verified_practice_transition:
             GAME.wait_for_turn(safety,sct,rect)
         if GAME.completed:
+            if number == 1 and expected_start is not None:
+                raise RuntimeError('The starting tee must be verified before counting a completion')
             return 'complete'
         shot_id = DIAGNOSTICS.shot_id(number) if DIAGNOSTICS else None
         if DIAGNOSTICS:
@@ -2034,10 +2050,12 @@ def main(argv=None):
     group.add_argument('--observe', action='store_true', help='read one current screenshot; no input')
     group.add_argument('--one-shot', action='store_true', help='one verified stroke including accuracy')
     group.add_argument('--controlled-test', action='store_true', help='bounded one-hole live test with automatic evidence logging')
+    parser.add_argument('start_round', nargs='?', choices=('9',),
+                        help='start a solo nine-hole round from hole 1, stroke 1')
     parser.add_argument('--countdown', type=int, default=8)
     parser.add_argument('--max-shots', type=int, default=15)
-    parser.add_argument('--max-seconds',type=int,default=900)
-    parser.add_argument('--holes',type=int,default=1,help='verified single-player holes to play, 1..9')
+    parser.add_argument('--max-seconds',type=int,help='run time cap, 0 disables (default: 900, or 0 with 9)')
+    parser.add_argument('--holes',type=int,help='verified single-player holes to play, 1..9 (default: 1)')
     parser.add_argument('--activate',action='store_true',help='raise the target application; verified title-bar click if Windows refuses focus')
     parser.add_argument('--solo-confirmed',action='store_true',
                         help='explicitly declare this run is a single-player game; still requires live player and swing verification')
@@ -2054,6 +2072,19 @@ def main(argv=None):
     parser.add_argument('--bunker-reference',type=Path,
                         help='use a matching recorded recovery to size a single bunker layup')
     args = parser.parse_args(argv)
+    if args.start_round:
+        if (args.holes not in (None, 9) or args.one_shot
+                or args.resume_scorecard_hole is not None or args.resume_intro_hole is not None):
+            parser.error('9 starts at the first tee and cannot be combined with a different hole count, --one-shot, or resume options')
+        args.holes = 9
+        args.solo_confirmed = True
+        args.activate = not (args.observe or args.check)
+        if args.concede_feet is None:
+            args.concede_feet = 0
+    if args.holes is None:
+        args.holes = 1
+    if args.max_seconds is None:
+        args.max_seconds = 0 if args.start_round else 900
     args.practice_shot_clock=_practice_shot_clock_seconds(
         args.practice_shot_clock,args.solo_confirmed)
     if args.bunker_calibration is not None and (not args.one_shot or not args.solo_confirmed
@@ -2122,7 +2153,10 @@ def main(argv=None):
             raise ValueError('Invalid saved accuracy calibration')
         POWER_OBSERVATIONS = resolve_calibration_path(ROOT, 'power_observations.json')
         POWER_MODEL=PowerCalibration.load(POWER_OBSERVATIONS,resolve_runtime_data_path(ROOT, 'shots.csv'))
-        print('Automation one-hole controller | F9 emergency stop | aim/camera unchanged', flush=True)
+        print(f'Automation controller | {args.holes} {"hole" if args.holes == 1 else "holes"} | F9 emergency stop',
+              flush=True)
+        if args.start_round:
+            print('Starting tee required: open a Solo round in WGT at hole 1, stroke 1.', flush=True)
         print('Supported verified modes: '+', '.join(SUPPORTED_SHOT_MODES),flush=True)
         print(f'Opponent-putt concession threshold: {policy.concession_max_feet:g} FT (0 disables)',flush=True)
         if reference is not None:
@@ -2151,7 +2185,10 @@ def main(argv=None):
                 print('Persistent learning: SHADOW ONLY; live decisions and bunker block unchanged.',flush=True)
             except Exception as exc:
                 print('SHADOW LEARNING startup unavailable: '+str(exc),flush=True)
-            print('Activate the existing target application window. No aim or camera controls will be used.', flush=True)
+            if args.activate:
+                print('The controller will bring the target window forward. Keep it in focus during play.', flush=True)
+            else:
+                print('Bring the target window to the foreground before the countdown ends.', flush=True)
             for n in range(args.countdown,0,-1):
                 if key_down(F9):
                     raise KeyboardInterrupt('F9 emergency stop')
@@ -2230,7 +2267,7 @@ def main(argv=None):
             safety.deadline=time.perf_counter()+args.max_seconds if args.max_seconds else None
             safety.check()
             with clicklock_disabled():
-                expected_start = None
+                expected_start = {'hole': 1, 'shot': 1} if args.start_round else None
                 if args.resume_scorecard_hole is not None:
                     from round_manager import continue_to_tee
                     tee = continue_to_tee(sys.modules[__name__],safety,sct,rect,args.resume_scorecard_hole)
