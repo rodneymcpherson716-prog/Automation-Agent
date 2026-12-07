@@ -9,7 +9,11 @@ import sqlite3
 from runtime_compat import resolve_runtime_data_path
 from shot_store import DATABASE, _connect, import_captures
 from telemetry.controller_events import events_from_run
-from telemetry.repository import append_events, decision_events, has_table, open_readonly
+from telemetry.repository import (
+    append_events,
+    decision_events as decision_events,
+    open_readonly as open_readonly,
+)
 
 
 STAGES = {

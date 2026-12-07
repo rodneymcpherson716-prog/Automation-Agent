@@ -19,7 +19,6 @@ import game_state
 import learning_data
 import main as cli_main
 import shot_capture
-import shot_store
 from agent.round_recovery import (
     MAX_RECOVERY_SECONDS,
     POST_RECOVERY_WATCHDOG_SECONDS,

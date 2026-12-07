@@ -88,25 +88,27 @@ def read_events(connection, *, round_id=None, event_type=None, newest_first=Fals
     if failures_only:
         filters.append("json_type(payload_json, '$.completed') = 'false'")
     if filters:
-        query += ' WHERE ' + ' AND '.join(filters)
+        query += ' WHERE ' + ' AND '.join(filters)  # nosec B608
     order = 'occurred_at DESC, event_id DESC' if newest_first else 'occurred_at, event_id'
-    query += ' ORDER BY ' + order
+    query += ' ORDER BY ' + order  # nosec B608
     if limit is not None:
         query += ' LIMIT ?'
         values.append(limit)
-    return [event_from_document(json.loads(payload)) for (payload,) in connection.execute(query, values)]
+    return [event_from_document(json.loads(payload)) for (payload,) in connection.execute(query, values)]  # nosec B608
 
 
 def decision_events(connection, run_id=None):
     if not has_table(connection, 'decision_events'):
         return []
-    query = 'SELECT * FROM decision_events'
-    parameters = ()
     if run_id is not None:
-        query += ' WHERE run_id = ?'
-        parameters = (run_id,)
+        rows = connection.execute(
+            'SELECT * FROM decision_events WHERE run_id = ? ORDER BY run_id, event_line',
+            (run_id,),
+        )
+    else:
+        rows = connection.execute('SELECT * FROM decision_events ORDER BY run_id, event_line')
     events = []
-    for row in connection.execute(query + ' ORDER BY run_id, event_line', parameters):
+    for row in rows:
         event = dict(row)
         event['details'] = json.loads(event.pop('details_json'))
         events.append(event)

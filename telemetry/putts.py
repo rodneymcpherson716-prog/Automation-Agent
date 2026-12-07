@@ -3,7 +3,7 @@
 import json
 
 from learning_data import solo_owner
-from telemetry.analytics import DISTANCE_BANDS, MISS_DIRECTIONS, putt_statistics
+from telemetry.analytics import MISS_DIRECTIONS, putt_statistics
 from telemetry.repository import decision_events, has_table
 
 
@@ -51,13 +51,12 @@ def _capture_result(capture):
 def _capture_putts(connection, run_id):
     if not has_table(connection, 'shots'):
         return {}
-    query = 'SELECT * FROM shots WHERE mode = ?'
-    parameters = ['PUTT']
     if run_id is not None:
-        query += ' AND run_id = ?'
-        parameters.append(run_id)
+        rows = connection.execute('SELECT * FROM shots WHERE mode = ? AND run_id = ?', ('PUTT', run_id))
+    else:
+        rows = connection.execute('SELECT * FROM shots WHERE mode = ?', ('PUTT',))
     putts = {}
-    for row in connection.execute(query, parameters):
+    for row in rows:
         capture = json.loads(row['capture_json'])
         before, after = capture['before'], _object(capture.get('after'))
         result, result_source = _capture_result(capture)

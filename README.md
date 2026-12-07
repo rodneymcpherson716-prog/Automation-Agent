@@ -1,178 +1,84 @@
 # Automation Agent
 
-A Python automation framework demonstrating computer vision, workflow orchestration, state detection, automated testing, and software engineering best practices.
+[![CI](https://github.com/rodneymcpherson716-prog/Automation-Agent/actions/workflows/ci.yml/badge.svg)](https://github.com/rodneymcpherson716-prog/Automation-Agent/actions/workflows/ci.yml)
 
-**Highlights**
+I built a Python desktop automation controller that reads live on-screen HUD state via computer vision, verifies turn ownership and control readiness, and decides when it has enough evidence to act—or withholds input and logs exactly why.
 
-- Modular automation and state-management architecture
-- Computer vision for screen capture and state recognition
-- Workflow orchestration and fail-closed input guards
-- SQLite-backed telemetry and result tracking
-- Automated unit and integration coverage
-- Error recovery and repeatable diagnostic evidence
+The hardest part was handling screens that were *almost* readable. In one real failure, the controller read `282` on screen while clipping the `YDS` unit—and because the selected club also showed a `282`-yard range, reading the wrong region could produce the right number by accident and look like success. I reproduced the failure from saved frames and added regression tests ([`test_live_control.py`](test_live_control.py), [`test_driver_selection.py`](test_driver_selection.py)) confirming that when the target unit/reading is missing while the `282`-yard club range stays visible, the controller withholds the swing.
 
-The telemetry demo shows how the controller's decisions can be reviewed after a run. It includes a blocked bunker shot, a holed putt, a verified miss, and a putt whose outcome could not be verified.
+## Key Skills Demonstrated
+
+- **Python & state-machine engineering** (Python 3.11–3.13, modular boundaries, fail-closed guards)
+- **Computer vision & parallel OCR** (`OpenCV`, `Tesseract`, `MSS`, `1288×728` & `1920×1080` alignment)
+- **Input validation, audit trails & recovery** (two-frame stability, `<= 4s` freshness budgets, `F9` watchdog, bounded recovery)
+- **Automated testing & CI/CD** (**[181 tests across 19 CI suites](https://github.com/rodneymcpherson716-prog/Automation-Agent/actions/workflows/ci.yml)**, `ruff`, `bandit`, `pip-audit`)
+- **SQLite telemetry & replay** (atomic transactions, idempotent run replay, structured JSON/CSV exports)
 
 ## Verify in 60 seconds (for reviewers & recruiters)
 
-No target application, Windows desktop, or Tesseract installation is required to verify that the core framework works.
+No target application, Windows desktop, or Tesseract installation is required to verify the core system:
 
-- **Zero-install check (Python 3.11+ stdlib only, ~10s):** replays synthetic telemetry fixtures into a temporary SQLite database, verifies the fail-closed safety guard and putt analytics, and runs 21 stdlib unit tests:
+- **Zero-install check (Python 3.11+ stdlib only, ~5s):** replays synthetic telemetry fixtures into a temporary SQLite database, verifies the fail-closed safety guard, and runs **21** stdlib unit tests:
 
-~~~powershell
+```powershell
 python scripts/recruiter_demo.py --stdlib-only
-~~~
+```
 
-- **Full CI offline regression suite (~40s after `pip install -r requirements.txt`):** runs 181 tests across 19 suites (shot planning, vision/HUD parsing, multiplayer turn arbitration, focus recovery, and telemetry) with Win32 input and screen capture hard-blocked at the boundary (`0` native input attempts):
+Sample output (note the explicit distinction between a **verified miss** and an **unknown** outcome when evidence is insufficient):
 
-~~~powershell
+```text
+Replayed fixtures/telemetry_demo -> 2 shot captures, 18 audit events
+Fail-closed safety guard verified -> "Automatic bunker swing requires calibration"
+Putt analytics bands -> 5 ft make rate: 100% (n=1), 10 ft make rate: 0% (n=1), 20 ft unknown: 1
+Ran 21 tests in 4.209s — OK
+```
+
+- **Full CI offline regression suite (~40s after `pip install -r requirements.txt`):** runs **[181 tests across 19 suites](https://github.com/rodneymcpherson716-prog/Automation-Agent/actions/workflows/ci.yml)** with Win32 input and screen capture hard-blocked at the boundary (`0` native input attempts):
+
+```powershell
 python scripts/recruiter_demo.py --full
-~~~
-
-See the full [Offline Verification & Demo Summary](docs/DEMO_VERIFICATION.md) for sample output, test scope, GitHub Actions CI details (Python 3.11–3.13, `ruff`, `bandit`, `pip-audit`), and an optional live demo recording checklist, or read the [Engineering Case Study](docs/ENGINEERING_CASE_STUDY.md) for a deep dive into the fail-closed control architecture, 1080p parallel OCR pipeline, and dynamic multiplayer synchronization.
-
-## Try the offline demo
-
-From the repository root, use Python 3.11 or later. The demo uses the Python standard library and synthetic evidence.
-
-~~~powershell
-$demoDb = Join-Path $env:TEMP ("automation-agent-demo-" + [guid]::NewGuid() + ".sqlite3")
-python -m telemetry --database $demoDb replay --runs fixtures/telemetry_demo
-python -m telemetry --database $demoDb audit --run-id demo-blocked
-python -m telemetry --database $demoDb putts
-python -m telemetry --database $demoDb events --event-type decision --format csv
-python -m telemetry --database $demoDb summary
-python -B -m unittest -v test_telemetry
-~~~
-
-The first replay imports two completed shot captures and 18 audit events. The 5-foot and 10-foot bands each have one verified sample. The 20-foot band has one unknown outcome and an empty make rate. Replaying into the same database reports the existing rows.
-
-## Record telemetry from Python
-
-~~~python
-from telemetry import DecisionTelemetry, SQLiteTelemetryRecorder, TelemetryRepository
-
-repository = TelemetryRepository("demo_telemetry.sqlite3")
-recorder = SQLiteTelemetryRecorder(repository)
-recorder.record_decision(
-    DecisionTelemetry(
-        decision_id="decision-001",
-        round_id="round-001",
-        shot_id="shot-001",
-        recommendation_type="shot_plan",
-        inputs={"distance_yards": 162.3, "lie": "fairway"},
-        recommendation={"club": "7I", "power_pct": 94.5, "spin": "backspin"},
-    )
-)
-
-events = repository.list_events(round_id="round-001")
-recent_failures = repository.get_recent_failures()
-~~~
-
-The recorder also accepts `ShotTelemetry`, `PuttTelemetry`, and `ExecutionTelemetry`. Event IDs and UTC timestamps are generated by default. Reuse the same event ID when retrying a write. Use `None` for observations the caller could not verify. The [API and evidence flow](SYSTEM_ARCHITECTURE.md#telemetry-api) explains the units and how controller logs reach the recorder.
-
-## Analyze and export telemetry
-
-~~~python
-from telemetry import TelemetryAnalytics, TelemetryExporter, TelemetryRepository
-
-repository = TelemetryRepository("demo_telemetry.sqlite3")
-analytics = TelemetryAnalytics(repository)
-metrics = analytics.performance_metrics()
-seconds_per_shot = analytics.average_execution_time()
-sand_leave_yards = analytics.sand_shot_accuracy()
-
-exporter = TelemetryExporter(repository)
-exporter.export_csv("exports/telemetry.csv")
-exporter.export_round("round-001", "exports/round-001.json")
-~~~
-
-Record the same `round_id` and `shot_id` on a decision and its shot to correlate them. For locally recorded events, the default timestamp is UTC. The [metric definitions](SYSTEM_ARCHITECTURE.md#performance-metrics) explain which observations count toward each average.
+```
 
 ## Architecture
 
-~~~mermaid
+```mermaid
 flowchart LR
-    Screen[Screen capture] --> Read[HUD and state extraction]
-    Read --> Validate[Turn and readiness checks]
-    Validate --> Plan[Club and power planning]
-    Plan --> Guard[Pre-input checks]
-    Guard --> Stroke[Stroke execution]
-    Stroke --> Result[Result verification]
-    Validate --> Audit[Decision audit]
+    Screen[Screen Capture] --> Read[Parallel OCR & HUD Extraction]
+    Read --> Validate[Fail-Closed Turn & Readiness Guards]
+    Validate --> Plan[Decision & Power Planning]
+    Plan --> Stroke[Guarded Input Execution]
+    Stroke --> Verify[Outcome & Motion Verification]
+    Validate --> Audit[SQLite Telemetry & Audit Replay]
     Plan --> Audit
-    Guard --> Audit
-    Result --> Audit
-    Audit --> Reports[SQLite and reports]
-~~~
+    Verify --> Audit
+```
 
-- **Vision and calibration** use MSS captures, OpenCV, parallel Tesseract OCR (`OMP_THREAD_LIMIT=1` with worker-pool HUD extraction), and saved references for HUD and meter readings. Display and player settings live in [`config.py`](config.py) (`AUTOMATION_PLAYER`, `AUTOMATION_DISPLAY_WIDTH`, `AUTOMATION_DISPLAY_HEIGHT`, `AUTOMATION_DISPLAY_MONITOR`, `AUTOMATION_DISPLAY_FULLSCREEN`), defaulting to 1920 x 1080 on monitor 2 across both maximized windowed and borderless fullscreen layouts (with automatic title-bar crop normalization, native screen-space meter tracking, and proportional 16:9 scaling for windowed layouts such as 1288 x 728).
-- **Execution controls** check turn ownership, focus, window geometry, and shot readiness. F9 stops the live controller immediately. An interrupted swing requires fresh verification. Reusable vision and Win32 control modules (including the non-focus-stealing visual 90-second shot clock overlay) live under [`src/automation_agent/`](src/automation_agent/).
-- **Decision audit** links shot plans, blocks, input milestones, and result evidence by shot ID. Replay recovers the SQLite index from run files.
-- **Putt diagnostics** report make rates and sample counts around 5, 10, and 20 feet. Break and miss direction are reported when verified evidence is available.
+## What I Verified
 
-## Live controller and full suite
+| Evidence Layer | What It Proves | How to Check |
+| --- | --- | --- |
+| **Offline CI tests** | 181 deterministic tests across 19 suites (state guards, planning, SQLite transactions, multiplayer arbitration) with Win32 input & MSS capture blocked (`0` native attempts) | [GitHub Actions CI](https://github.com/rodneymcpherson716-prog/Automation-Agent/actions/workflows/ci.yml) · `python scripts/recruiter_demo.py --full` |
+| **Saved-frame replay** | Clipped-unit targets (`282`), stippled badges, double-digit scores, and 2–4 player HUD transitions reproduced offline from captured frames | [`fixtures/`](fixtures/) · [`test_driver_selection.py`](test_driver_selection.py) · [`test_multiplayer_hud.py`](test_multiplayer_hud.py) |
+| **Observed live runs** | Local Windows `1288×728` and `1920×1080` execution with `F9` 5 ms safety watchdog, monitor-1 shot-clock overlay, and post-run SQLite audit logs | [Live Controller & Telemetry Guide](docs/LIVE_USAGE.md) |
 
-The Windows controller uses Python 3.11 or later and the Tesseract OCR executable. From the repository root, create and provision the local environment.
+## Where to Look in the Codebase
 
-~~~powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\start_agent.cmd --check
-~~~
+| Engineering Area | Implementation | Automated Tests |
+| --- | --- | --- |
+| **1080p Alignment & Parallel OCR** | [`execution_engine.py`](execution_engine.py), [`vision_engine.py`](vision_engine.py) | [`test_putt_layout.py`](test_putt_layout.py), [`test_driver_selection.py`](test_driver_selection.py) |
+| **Dynamic 2–4 Player Turn Sync** | [`multiplayer_hud.py`](multiplayer_hud.py), [`context_manager.py`](context_manager.py), [`game_state.py`](game_state.py) | [`tests/unit/test_dynamic_multiplayer.py`](tests/unit/test_dynamic_multiplayer.py), [`test_multiplayer_hud.py`](test_multiplayer_hud.py) |
+| **Fail-Closed Guards & Recovery** | [`agent/round_recovery.py`](agent/round_recovery.py), [`agent/shot_pipeline.py`](agent/shot_pipeline.py), [`exceptions/cleanup.py`](exceptions/cleanup.py) | [`test_shot_pipeline.py`](test_shot_pipeline.py), [`test_caption_focus.py`](test_caption_focus.py), [`tests/unit/test_phase_zero_fixes.py`](tests/unit/test_phase_zero_fixes.py) |
+| **SQLite Telemetry & Audit Replay** | [`telemetry/`](telemetry/), [`database/`](database/) | [`test_telemetry.py`](test_telemetry.py), [`test_database_transactions.py`](test_database_transactions.py) |
+| **Offline Test Boundary & CI** | [`run_offline_tests.py`](run_offline_tests.py), [`scripts/recruiter_demo.py`](scripts/recruiter_demo.py), [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | [`tests/unit/test_replay_isolation.py`](tests/unit/test_replay_isolation.py) |
+| **Reusable Control & Vision Package** | [`src/automation_agent/`](src/automation_agent/) (Win32 structs, shot-clock overlay, motion evidence) | [`test_shot_clock.py`](test_shot_clock.py), [`tests/unit/test_phase_two_fixes.py`](tests/unit/test_phase_two_fixes.py) |
 
-To start a fresh nine-hole Solo round from hole 1, stroke 1, run:
+## Project Documentation
 
-~~~powershell
-.\start_agent.cmd 9
-~~~
-
-To resume a Solo round mid-round (or play a specific number of remaining holes from your current shot or open hole-intro screen), pass `--holes <N> --solo-confirmed --activate`:
-
-~~~powershell
-.\start_agent.cmd --holes 4 --solo-confirmed --activate
-~~~
-
-To play a live 2-to-4 player multiplayer match (against any opponents) using dynamic HUD turn detection (`DynamicMultiplayerHudReader`), live `:SS` shot-clock reading, watching-banner vetoing, fast-path opponent polling, and focus recovery during multi-hole rounds, pass `--multiplayer --players <2|3|4>` (and optionally `--multiplayer-format {STROKE_PLAY,MATCH_PLAY,SKINS}`):
-
-~~~powershell
-.\start_agent.cmd --multiplayer --players 4 --holes 9 --activate
-~~~
-
-Both multi-hole Solo and Multiplayer modes bring the game window forward, display a non-focus-stealing 90-second visual shot clock overlay on monitor 1 that resets on every shot, and prioritize finishing the round cleanly (in Solo mode, pass `--practice-shot-clock 60` or `90` to enforce a strict simulated shot clock). Live vision handles stippled putt badges, Championship/Very Fast green speeds (e.g. `13.0`), 4-player team green/gold usernames, double-digit scores, and automatic hole-intro Continue detection. A verified bunker lie can use a bounded wedge escape, and a verified extra-stroke advance is recorded and played from the new position. If observation makes no verified progress, it marks the stage `STUCK`, refreshes vision up to three times, and restarts observation without repeating input. If progress still cannot be verified, completion-mode state detection logs `TARGET_UNAVAILABLE` and returns `None`; the round loop starts one fresh detection cycle, then stops clearly if state remains unresolved.
-
-To run the full deterministic offline test suite (no live game window, no native input, and no local debug fixtures required):
-
-~~~powershell
-$env:AUTOMATION_DISABLE_LOCAL_DEBUG_FIXTURES='1'
-.\.venv\Scripts\python.exe -B run_offline_tests.py
-~~~
-
-When the current aim is verified to point at the pin, the planner ranks executable power choices by avoiding verified water, then bunkers, then estimated remaining yardage; its existing surface-weighted score is a tie-breaker, not a prediction of the final score. The planner uses the selected club and current aim.
-
-The controller restores focus to the same game window, reopens failed or blank screen captures, and retries unreadable controls through fresh screenshots. When it refreshes focus by clicking, it uses the verified game title bar. After an interrupted stroke it keeps observing the HUD for an advance before swinging again. It still requires verified ownership, geometry, and controls. Press F9 to stop.
-
-With the golf window visible, `.\start_agent.cmd --observe` reads the HUD without sending input or needing a manual stroke recording. Add `--solo-confirmed` to perform the controller's fresh, read-only Solo turn check; the target window must remain in the foreground, and any unmet permission is reported as blocked without sending input. If `--check` reports a missing stroke recording, run the following command, focus the game, and perform one manual stroke with its accuracy click. Then rerun `--check`.
-
-~~~powershell
-.\.venv\Scripts\python.exe -m vision.calibration.stroke
-~~~
-
-Use `--timeout 120` when you need a longer window to switch focus and begin. When recording a stroke for automation, keep the game window in the foreground from the meter press through the accuracy click.
-
-The [controlled test guide](AUTOMATION_CONTROLLED_TEST.md) describes format calibration and live safeguards. The [shot clock notes](AUTOMATION_PRACTICE_CLOCK.md) describe the 60-second alternate-shot budget and 90-second default simulated solo clock.
-
-The [putt evidence setup](SYSTEM_ARCHITECTURE.md#putt-evidence-calibration) explains how to enable measured break and miss direction for a reviewed fixed-camera view. The bundled relational schema can initialize a new manual-caddie database. Run `.\.venv\Scripts\python.exe -m main` to try the sample.
-
-## Project documentation
-
-- [Engineering case study](docs/ENGINEERING_CASE_STUDY.md)
-- [Offline verification and demo summary](docs/DEMO_VERIFICATION.md)
-- [System architecture and recovery](SYSTEM_ARCHITECTURE.md)
-- [SQLite schema and replay](DATABASE_SCHEMA.md)
-- [Contributing and test commands](CONTRIBUTING.md)
-- [Roadmap](ROADMAP.md)
+- [Engineering Case Study](docs/ENGINEERING_CASE_STUDY.md) — Deep dive into fail-closed controls, 1080p parallel OCR, dynamic multiplayer turn sync, and offline CI design
+- [Offline Verification & Demo Summary](docs/DEMO_VERIFICATION.md) — Recorded test counts, sample output, and CI coverage
+- [Live Controller, Calibration & Telemetry Guide](docs/LIVE_USAGE.md) — Windows setup, Solo/Multiplayer CLI flags, calibration, and Python telemetry API
+- [System Architecture](SYSTEM_ARCHITECTURE.md) | [Database Schema](DATABASE_SCHEMA.md) | [Contributing](CONTRIBUTING.md) | [Roadmap](ROADMAP.md)
 
 ## Author
 
-**James McPherson** is a cybersecurity and technology professional with an interest in automation, systems engineering, infrastructure, and security-focused software development.
+**James McPherson** is a cybersecurity and technology professional focused on automation, systems engineering, infrastructure, and security-minded software development.
