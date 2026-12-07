@@ -29,7 +29,7 @@ python scripts/recruiter_demo.py --stdlib-only
 python scripts/recruiter_demo.py --full
 ~~~
 
-See the full [Offline Verification & Demo Summary](docs/DEMO_VERIFICATION.md) for sample output, test scope, GitHub Actions CI details (Python 3.11–3.13, `ruff`, `bandit`, `pip-audit`), and an optional live demo recording checklist.
+See the full [Offline Verification & Demo Summary](docs/DEMO_VERIFICATION.md) for sample output, test scope, GitHub Actions CI details (Python 3.11–3.13, `ruff`, `bandit`, `pip-audit`), and an optional live demo recording checklist, or read the [Engineering Case Study](docs/ENGINEERING_CASE_STUDY.md) for a deep dive into the fail-closed control architecture, 1080p parallel OCR pipeline, and dynamic multiplayer synchronization.
 
 ## Try the offline demo
 
@@ -166,6 +166,8 @@ The [putt evidence setup](SYSTEM_ARCHITECTURE.md#putt-evidence-calibration) expl
 
 ## Project documentation
 
+- [Engineering case study](docs/ENGINEERING_CASE_STUDY.md)
+- [Offline verification and demo summary](docs/DEMO_VERIFICATION.md)
 - [System architecture and recovery](SYSTEM_ARCHITECTURE.md)
 - [SQLite schema and replay](DATABASE_SCHEMA.md)
 - [Contributing and test commands](CONTRIBUTING.md)

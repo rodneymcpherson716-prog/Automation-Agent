@@ -36,7 +36,8 @@ def _synthetic_ocr(image, psm):
 class MultiplayerHudTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        live.setup()
+        if live.user32 is not None:
+            live.setup()
         profile = ALT_SHOT_DIR / 'profile.json'
         cls.spec = json.loads(profile.read_text(encoding='utf-8'))
 

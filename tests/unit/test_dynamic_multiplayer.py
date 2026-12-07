@@ -2,13 +2,11 @@
 
 from pathlib import Path
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-import cv2
 import numpy as np
 
 from context_manager import ContextObserver
-from game_state import turn_permission
 from multiplayer_hud import DYNAMIC_MULTIPLAYER_READER_ID, DynamicMultiplayerHudReader
 
 
@@ -131,7 +129,6 @@ class DynamicMultiplayerTests(unittest.TestCase):
 
     def test_fullscreen_1080p_padding_and_activation_bypass_titlebar(self):
         import execution_engine as live
-        from unittest.mock import Mock
 
         pad = live.fullscreen_chrome_pad(1920, 1080)
         self.assertEqual(pad, (12, 49, 12, 13))

@@ -30,6 +30,7 @@ class DriverSelectionTests(unittest.TestCase):
         driver=json.loads(FIXTURE.read_text())['observed']
         iron=dict(driver,club_name='3I',club_range=187)
         with patch.object(live,'POWER_MODEL',PowerCalibration()),patch.object(live,'move_to'), \
+                patch.object(live,'key_down',return_value=False), \
                 patch.object(live,'send') as send,patch.object(live,'stable_state',return_value=(driver,None)), \
                 patch.object(live,'diagnostic_state') as diagnostic:
             selected,_=live.select_club(Mock(),None,dict(left=0,top=0,width=1288,height=728),iron,None)
@@ -42,6 +43,7 @@ class DriverSelectionTests(unittest.TestCase):
         s=dict(driver,distance=38)
         wedge=dict(s,club_name='LW',club_range=60)
         with patch.object(live,'POWER_MODEL',PowerCalibration()),patch.object(live,'move_to'), \
+                patch.object(live,'key_down',return_value=False), \
                 patch.object(live,'send') as send,patch.object(live,'stable_state',return_value=(wedge,None)):
             selected,_=live.select_club(Mock(),None,dict(left=0,top=0,width=1288,height=728),s,None)
         self.assertEqual(selected['club_name'],'LW')
@@ -51,6 +53,7 @@ class DriverSelectionTests(unittest.TestCase):
         base=dict(distance=300,club_name='3I',club_range=180,mode='FULL',putt=False,unit='yd',hole=10,shot=1)
         states=[dict(base,club_name=c,club_range=r) for c,r in [('2I',200),('3I',180),('2I',200),('3I',180)]]
         with patch.object(live,'POWER_MODEL',None),patch.object(live,'move_to'), \
+                patch.object(live,'key_down',return_value=False), \
                 patch.object(live,'send') as send,patch.object(live,'stable_state',side_effect=[(s,None) for s in states]):
             with self.assertRaisesRegex(RuntimeError,'repeated a verified club'):
                 live.select_club(Mock(),None,dict(left=0,top=0,width=1288,height=728),base,None)
