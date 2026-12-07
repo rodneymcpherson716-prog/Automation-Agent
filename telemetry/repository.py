@@ -88,13 +88,13 @@ def read_events(connection, *, round_id=None, event_type=None, newest_first=Fals
     if failures_only:
         filters.append("json_type(payload_json, '$.completed') = 'false'")
     if filters:
-        query += ' WHERE ' + ' AND '.join(filters)  # nosec B608
+        query += ' WHERE ' + ' AND '.join(filters)
     order = 'occurred_at DESC, event_id DESC' if newest_first else 'occurred_at, event_id'
-    query += ' ORDER BY ' + order  # nosec B608
+    query += ' ORDER BY ' + order
     if limit is not None:
         query += ' LIMIT ?'
         values.append(limit)
-    return [event_from_document(json.loads(payload)) for (payload,) in connection.execute(query, values)]  # nosec B608
+    return [event_from_document(json.loads(payload)) for (payload,) in connection.execute(query, values)]
 
 
 def decision_events(connection, run_id=None):

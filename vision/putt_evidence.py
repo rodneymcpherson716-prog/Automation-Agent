@@ -102,7 +102,7 @@ def analyze_putt(before, frames, profile, *, verified_miss=False):
     if (before.shape[1], before.shape[0]) != profile.source_size or len(frames) < 5:
         return {}
     if (any(not math.isfinite(timestamp) for timestamp, _ in frames)
-            or any(t2 <= t1 for (t1, _), (t2, _) in zip(frames, frames[1:]))):
+            or any(t2 <= t1 for (t1, _), (t2, _) in zip(frames, frames[1:], strict=False))):
         return {}
     ready = cv2.cvtColor(cv2.resize(before, FRAME_SIZE), cv2.COLOR_BGR2GRAY)
     anchor = _crop(ready, profile.background)
@@ -132,7 +132,7 @@ def analyze_putt(before, frames, profile, *, verified_miss=False):
     settled = samples[-5:]
     if (not verified_miss or settled[-1][0] - settled[0][0] < .20
             or any(point is None for _, point in settled)
-            or any(t2 - t1 > .18 for (t1, _), (t2, _) in zip(settled, settled[1:]))):
+            or any(t2 - t1 > .18 for (t1, _), (t2, _) in zip(settled, settled[1:], strict=False))):
         return evidence
     positions = np.array([point for _, point in settled])
     final = positions.mean(axis=0)

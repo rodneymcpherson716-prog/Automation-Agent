@@ -93,7 +93,7 @@ class RoundCapture:
                 if colors.ndim != 3 or colors.shape[2] < 3 or not colors[:, :, :3].any():
                     raise ScreenShotError('Game capture is blank')
                 return pixels
-            except (ScreenShotError, OSError):
+            except (ScreenShotError, OSError) as exc:
                 if self.safety.stroke_in_progress:
                     raise
                 try:
@@ -102,6 +102,7 @@ class RoundCapture:
                     pass  # The failed handle has already been discarded.
                 if time.perf_counter() - started >= MAX_RECOVERY_SECONDS:
                     raise RuntimeError(
-                        f'Game capture unavailable for {MAX_RECOVERY_SECONDS} seconds; no input sent')
+                        f'Game capture unavailable for {MAX_RECOVERY_SECONDS} seconds; no input sent'
+                    ) from exc
                 self.safety.recover_vision('Game capture unavailable')
                 self.safety.wait(1)

@@ -57,6 +57,21 @@ PASS: All offline demos and CI regression suites verified with 0 native input at
 - **State planning & telemetry integrity (`test_telemetry`, `test_database_transactions`, `test_shot_capture`, `test_game_intelligence`):** Verifies atomic SQLite transactions, idempotent replay, hazard-aware shot ranking, and putt distance-band analytics.
 - **Continuous Integration (`.github/workflows/ci.yml`):** Automatically byte-compiles active modules, runs all 19 offline test suites with coverage across Python **3.11, 3.12, and 3.13**, and checks code quality & security with `ruff`, `bandit`, and `pip-audit`.
 
+## Observed Live Run Excerpt
+
+During a live `1920×1080` Windows multiplayer test, single-frame OCR latency exceeded the 4-second freshness budget. Instead of swinging on stale evidence, the controller recorded the exact rejection reasons, saved the frame, restored Windows ClickLock, and exited cleanly with zero input sent (sanitized excerpt from `events.jsonl`):
+
+```json
+{"event": "session_started", "input_sent": false}
+{"event": "yardage_read", "screen_id": 2, "hole": null, "shot": 1, "distance": 183.0, "distance_unit": "yd", "distance_source": "floating_target"}
+{"event": "elevation_read", "screen_id": 2, "hole": null, "shot": 1, "parsed_elevation_feet": -26.0, "elevation_detected": true}
+{"event": "waiting_for_verified_turn", "permission": {"allowed": false, "reasons": ["turn evidence stale or absent", "turn not stable across two captured frames"]}}
+{"event": "clicklock_restored", "enabled": true}
+{"event": "session_closed", "status": "stopped_unverified", "reason": "Waiting for verified turn controls; no stable state within 180 seconds"}
+```
+
+That diagnostic trace directly drove the `1920×1080` title-bar crop alignment and parallel OCR refactor documented in [ENGINEERING_CASE_STUDY.md](ENGINEERING_CASE_STUDY.md).
+
 ## Optional: Adding a Live Demo Video
 
 If you also want to showcase live screen-capture runs alongside this offline verification pack, record a short 30–60 second clip (for example with Windows Game Bar `Win+Alt+R` or OBS) covering:

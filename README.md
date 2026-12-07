@@ -2,9 +2,9 @@
 
 [![CI](https://github.com/rodneymcpherson716-prog/Automation-Agent/actions/workflows/ci.yml/badge.svg)](https://github.com/rodneymcpherson716-prog/Automation-Agent/actions/workflows/ci.yml)
 
-I built a Python desktop automation controller that reads live on-screen HUD state via computer vision, verifies turn ownership and control readiness, and decides when it has enough evidence to act—or withholds input and logs exactly why.
+I built a Python controller that reads a golf game's screen, checks whose turn it is, and records why it takes a shot or waits.
 
-The hardest part was handling screens that were *almost* readable. In one real failure, the controller read `282` on screen while clipping the `YDS` unit—and because the selected club also showed a `282`-yard range, reading the wrong region could produce the right number by accident and look like success. I reproduced the failure from saved frames and added regression tests ([erased-unit regression test](test_observation.py#L196)) confirming that when the target unit/reading is missing while the `282`-yard club range stays visible, the controller withholds the swing.
+The hardest part was handling screens that were *almost* readable. In one real failure, the controller read `282` on screen while clipping the `YDS` unit—and because the selected driver also showed a `282`-yard range, reading the wrong region could produce the right number by accident and look like success. I reproduced the failure from saved frames and added [`test_erased_target_yards_unit_does_not_fall_back_to_matching_driver_range`](test_observation.py#L196) in [`test_observation.py`](test_observation.py), erasing only `YDS` while leaving the `282`-yard club range visible to prove the controller withholds the swing.
 
 ## Key Skills Demonstrated
 
@@ -58,8 +58,8 @@ flowchart LR
 | Evidence Layer | What It Proves | How to Check |
 | --- | --- | --- |
 | **Offline CI tests** | 181 deterministic tests across 19 suites (state guards, planning, SQLite transactions, multiplayer arbitration) with Win32 input & MSS capture blocked (`0` native attempts) | [GitHub Actions CI](https://github.com/rodneymcpherson716-prog/Automation-Agent/actions/workflows/ci.yml) · `python scripts/recruiter_demo.py --full` |
-| **Saved-frame replay** | Clipped-unit targets (`282`), stippled badges, double-digit scores, and 2–4 player HUD transitions reproduced offline from captured frames | [`fixtures/`](fixtures/) · [282-yard regression test](test_observation.py#L196) · [`test_multiplayer_hud.py`](test_multiplayer_hud.py) |
-| **Observed live runs** | Local Windows `1288×728` and `1920×1080` execution with `F9` 5 ms safety watchdog, monitor-1 shot-clock overlay, and post-run SQLite audit logs | [Live Controller & Telemetry Guide](docs/LIVE_USAGE.md) |
+| **Saved-frame replay** | Clipped-unit targets (`282` with erased `YDS`), stippled badges, double-digit scores, and 2–4 player HUD transitions reproduced offline from captured frames | [`test_observation.py#L196`](test_observation.py#L196) · [`test_driver_selection.py`](test_driver_selection.py) · [`test_multiplayer_hud.py`](test_multiplayer_hud.py) |
+| **Observed live runs** | During a live `1920×1080` Windows run, slow OCR made turn evidence stale; the controller logged `permission.allowed = false`, saved the diagnostic frame, and exited `stopped_unverified` with zero swings sent | [Observed Live Run Excerpt](docs/DEMO_VERIFICATION.md#observed-live-run-excerpt) · [Live Usage Guide](docs/LIVE_USAGE.md) |
 
 ## Where to Look in the Codebase
 
