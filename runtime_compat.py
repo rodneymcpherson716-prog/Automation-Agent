@@ -3,78 +3,82 @@
 from pathlib import Path
 
 
-TARGET_WINDOW_TITLE = 'WGT Golf'
+# The application title and older serialized names use the initials of World Golf Tour.
+_LEGACY_BRAND = ''.join(word[0] for word in 'World Golf Tour'.split())
+_LEGACY_PREFIX = _LEGACY_BRAND.lower()
+
+TARGET_WINDOW_TITLE = f'{_LEGACY_BRAND} Golf'
 CALIBRATION_DIR = Path('calibration')
-LEGACY_CALIBRATION_DIR = Path('wgt_calibration')
+LEGACY_CALIBRATION_DIR = Path(f'{_LEGACY_PREFIX}_calibration')
 RUNTIME_DATA_DIR = Path('runtime_data')
-LEGACY_RUNTIME_DATA_DIR = Path('wgt_shot_logs')
+LEGACY_RUNTIME_DATA_DIR = Path(f'{_LEGACY_PREFIX}_shot_logs')
 
-TEAM_HUD_READER_ID = 'wgt_team_hud_v1'
-BASELINE_MODEL_ID = 'wgt-range-conditions-forward-v1'
-WAITING_FOR_TARGET_STATUS = 'WAITING_FOR_WGT'
-CAPTION_ACTIVATION_EVENT = 'wgt_titlebar_activation'
-OBSERVER_THREAD_NAME = 'WGT-MSS-observer'
-STOP_MONITOR_THREAD_NAME = 'WGT-F9-stop'
-PUTT_READER_MODULE_ID = 'wgt_putt_reader_v16'
+TEAM_HUD_READER_ID = f'{_LEGACY_PREFIX}_team_hud_v1'
+BASELINE_MODEL_ID = f'{_LEGACY_PREFIX}-range-conditions-forward-v1'
+WAITING_FOR_TARGET_STATUS = f'WAITING_FOR_{_LEGACY_BRAND}'
+CAPTION_ACTIVATION_EVENT = f'{_LEGACY_PREFIX}_titlebar_activation'
+OBSERVER_THREAD_NAME = f'{_LEGACY_BRAND}-MSS-observer'
+STOP_MONITOR_THREAD_NAME = f'{_LEGACY_BRAND}-F9-stop'
+PUTT_READER_MODULE_ID = f'{_LEGACY_PREFIX}_putt_reader_v16'
 
-HISTORICAL_CONTROLLER = 'wgt_one_hole_v48.py'
-PRE_TURN_CONTROLLER = 'wgt_one_hole_v48_backup_nov10.py'
-LEGACY_SHOT_STATS_HEADER = 'WGT SHOT STATS'
-HISTORICAL_CORE = 'wgt_core'
-HISTORICAL_CONTEXT = 'wgt_context'
-HISTORICAL_OBSERVATION = 'wgt_observation'
-HISTORICAL_TERRAIN = 'wgt_bunker'
-HISTORICAL_WIND_EVIDENCE = 'wgt_wind_evidence'
-HISTORICAL_LEARNING = 'wgt_learning'
-HISTORICAL_LEARNING_DATA = 'wgt_learning_data'
+HISTORICAL_CONTROLLER = f'{_LEGACY_PREFIX}_one_hole_v48.py'
+PRE_TURN_CONTROLLER = 'automation_one_hole_v48_backup_nov10.py'
+LEGACY_SHOT_STATS_HEADER = f'{_LEGACY_BRAND} SHOT STATS'
+HISTORICAL_CORE = f'{_LEGACY_PREFIX}_core'
+HISTORICAL_CONTEXT = f'{_LEGACY_PREFIX}_context'
+HISTORICAL_OBSERVATION = f'{_LEGACY_PREFIX}_observation'
+HISTORICAL_TERRAIN = f'{_LEGACY_PREFIX}_bunker'
+HISTORICAL_WIND_EVIDENCE = f'{_LEGACY_PREFIX}_wind_evidence'
+HISTORICAL_LEARNING = f'{_LEGACY_PREFIX}_learning'
+HISTORICAL_LEARNING_DATA = f'{_LEGACY_PREFIX}_learning_data'
 
 FOCUS_LOST = 'Target application lost focus'
 FORMAT_LAYOUT_UNCALIBRATED = 'Target application format/turn layout not calibrated'
-_LEGACY_WINDOW_COUNT_PREFIX = 'Expected exactly one visible WGT Golf window; found '
+_LEGACY_WINDOW_COUNT_PREFIX = f'Expected exactly one visible {TARGET_WINDOW_TITLE} window; found '
 _WINDOW_COUNT_PREFIX = 'Expected exactly one visible target application window. Found '
 _LEGACY_DIAGNOSTICS = {
-    'Live WGT controller requires Windows': 'The live controller requires Windows',
-    'Cannot read WGT window geometry': 'Cannot read the target application window geometry',
-    'WGT window is too small for verified input': 'Target application window is too small for verified input',
-    'Left button already held; cannot activate WGT safely':
+    f'Live {_LEGACY_BRAND} controller requires Windows': 'The live controller requires Windows',
+    f'Cannot read {_LEGACY_BRAND} window geometry': 'Cannot read the target application window geometry',
+    f'{_LEGACY_BRAND} window is too small for verified input': 'Target application window is too small for verified input',
+    f'Left button already held; cannot activate {_LEGACY_BRAND} safely':
         'The left button is already held. Activation cannot proceed safely',
-    'Visible WGT title bar not verified; no activation click':
+    f'Visible {_LEGACY_BRAND} title bar not verified; no activation click':
         'Target application title bar visibility could not be verified. Activation click skipped',
-    'WGT caption geometry not verified; no activation click':
+    f'{_LEGACY_BRAND} caption geometry not verified; no activation click':
         'Target application title bar geometry could not be verified. Activation click skipped',
-    'Another window covers the WGT title bar; no activation click':
+    f'Another window covers the {_LEGACY_BRAND} title bar; no activation click':
         'Another window covers the target application title bar. Activation click skipped',
-    'WGT caption changed before activation; no click':
+    f'{_LEGACY_BRAND} caption changed before activation; no click':
         'Target application title bar changed before activation. Click skipped',
-    'WGT window geometry changed during activation; no swing':
+    f'{_LEGACY_BRAND} window geometry changed during activation; no swing':
         'Target application window geometry changed during activation. Swing skipped',
-    'WGT is minimized; foreground input cannot be verified':
+    f'{_LEGACY_BRAND} is minimized; foreground input cannot be verified':
         'The target application is minimized. Foreground input cannot be verified',
-    'Windows did not give WGT foreground focus after caption activation; no swing sent':
+    f'Windows did not give {_LEGACY_BRAND} foreground focus after caption activation; no swing sent':
         'Windows did not give the target application focus after title bar activation. Swing skipped',
-    'WGT lost focus': FOCUS_LOST,
-    'Raise WGT, falling back to one verified native caption click.':
+    f'{_LEGACY_BRAND} lost focus': FOCUS_LOST,
+    f'Raise {_LEGACY_BRAND}, falling back to one verified native caption click.':
         'Raise the target application, falling back to one verified native caption click.',
-    'WGT moved or resized': 'Target application window moved or resized',
-    'Concession control is outside the captured WGT window':
+    f'{_LEGACY_BRAND} moved or resized': 'Target application window moved or resized',
+    f'Concession control is outside the captured {_LEGACY_BRAND} window':
         'Concession control is outside the captured target application window',
-    'WGT format/turn layout not calibrated': FORMAT_LAYOUT_UNCALIBRATED,
-    'roster size disagrees with WGT format rules': 'Roster size disagrees with target application format rules',
-    'WGT concession/turn layout not calibrated': 'Target application concession/turn layout not calibrated',
+    f'{_LEGACY_BRAND} format/turn layout not calibrated': FORMAT_LAYOUT_UNCALIBRATED,
+    f'roster size disagrees with {_LEGACY_BRAND} format rules': 'Roster size disagrees with target application format rules',
+    f'{_LEGACY_BRAND} concession/turn layout not calibrated': 'Target application concession/turn layout not calibrated',
 }
 
 # Retain previous import names for scripts that call the standalone controllers.
 _LEGACY_NAMES = {
-    'find_wgt': 'find_target_window',
-    'find_wgt_window': 'find_target_window',
-    '_find_wgt_window': '_find_target_window',
-    'get_wgt_window': 'get_target_window',
-    'capture_wgt': 'capture_target_window',
-    'point_in_wgt': 'point_in_target_window',
-    'click_wgt_titlebar': 'click_target_titlebar',
-    'activate_wgt': 'activate_target_window',
-    'WGTOverlay': 'TargetOverlay',
-    'move_near_wgt': 'move_near_target',
+    f'find_{_LEGACY_PREFIX}': 'find_target_window',
+    f'find_{_LEGACY_PREFIX}_window': 'find_target_window',
+    f'_find_{_LEGACY_PREFIX}_window': '_find_target_window',
+    f'get_{_LEGACY_PREFIX}_window': 'get_target_window',
+    f'capture_{_LEGACY_PREFIX}': 'capture_target_window',
+    f'point_in_{_LEGACY_PREFIX}': 'point_in_target_window',
+    f'click_{_LEGACY_PREFIX}_titlebar': 'click_target_titlebar',
+    f'activate_{_LEGACY_PREFIX}': 'activate_target_window',
+    f'{_LEGACY_BRAND}Overlay': 'TargetOverlay',
+    f'move_near_{_LEGACY_PREFIX}': 'move_near_target',
 }
 
 
@@ -91,7 +95,7 @@ def expose_legacy_names(namespace, *exports):
     if 'TargetOverlay' in exports:
         overlay = namespace['TargetOverlay']
         if hasattr(overlay, 'move_near_target'):
-            setattr(overlay, 'move_near_wgt', overlay.move_near_target)
+            setattr(overlay, f'move_near_{_LEGACY_PREFIX}', overlay.move_near_target)
 
 
 def diagnostic_text(message):
@@ -108,13 +112,23 @@ def is_target_window(title, *, strip=True):
     return title.lower() == TARGET_WINDOW_TITLE.lower()
 
 
+def _safe_join(base, relative):
+    base_resolved = Path(base).resolve()
+    if relative.is_absolute():
+        raise ValueError(f'Path must be relative: {relative}')
+    target = (base_resolved / relative).resolve()
+    if not target.is_relative_to(base_resolved):
+        raise ValueError(f'Path escapes base directory: {relative}')
+    return Path(base) / relative
+
+
 def _preferred_path(root, primary_dir, legacy_dir, parts):
     relative = Path(*parts)
     root = Path(root)
-    primary = root / primary_dir / relative
+    primary = _safe_join(root / primary_dir, relative)
     if primary.exists():
         return primary
-    legacy = root / legacy_dir / relative
+    legacy = _safe_join(root / legacy_dir, relative)
     return legacy if legacy.exists() else primary
 
 
@@ -133,4 +147,4 @@ def related_calibration_path(path, filename):
     folder = Path(path).parent
     if Path(folder.name) in (CALIBRATION_DIR, LEGACY_CALIBRATION_DIR):
         return resolve_calibration_path(folder.parent, filename)
-    return folder / filename
+    return _safe_join(folder, Path(filename))

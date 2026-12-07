@@ -33,8 +33,13 @@ class UnitOfWork:
         return self
 
     def __exit__(self, *failure):
+        if self._scope is None:
+            return False
         try:
             return self._scope.__exit__(*failure)
         finally:
             self.session = None
             self._scope = None
+            for attr in ('courses', 'holes', 'clubs', 'shots', 'results', 'recommendations', 'wind'):
+                if hasattr(self, attr):
+                    delattr(self, attr)

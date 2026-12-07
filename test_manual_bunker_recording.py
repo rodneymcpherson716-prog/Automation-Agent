@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 import tempfile
 import unittest
-from fixture_support import historical_fixture
+from fixture_support import historical_fixture, load_replay_image, replay_fixture
 from unittest.mock import Mock, patch
 
 import cv2
@@ -334,7 +334,7 @@ class ManualStatsTests(unittest.TestCase):
         live.setup()
         for name, expected in (('bunker_transition_fixture_20261110.png', (126.22, 7.87, 87)),
                                ('pitch_eleven_fixture_20261110.png', (.83, 0., 26))):
-            frame = cv2.imread(str(ROOT/'automation_debug'/name))
+            frame = load_replay_image(name)
             self.assertIsNotNone(frame)
             result = read_manual_stats_patch(live.crop(frame, (955/1257, 115/718, 1160/1257, 236/718)), live.ocr_variants)
             self.assertEqual(tuple(result['values'][key] for key in ('carry_yd', 'roll_yd', 'power_percent')), expected, result)
@@ -343,7 +343,7 @@ class ManualStatsTests(unittest.TestCase):
 class ManualRecorderBoundaryTests(unittest.TestCase):
     def test_actual_saved_before_frame_passes_capture_reader_and_storage_path_without_input(self):
         live.setup()
-        frame = cv2.imread(str(ROOT/'automation_debug/bunker_transition_fixture_20261110.png'))
+        frame = load_replay_image('bunker_transition_fixture_20261110.png')
         rect = dict(left=29, top=48, width=frame.shape[1], height=frame.shape[0])
         with tempfile.TemporaryDirectory() as folder, patch.object(live, 'setup'), \
                 patch.object(live, 'GAME', None), patch.object(live, 'user32') as native, \
@@ -488,7 +488,7 @@ class ManualRecorderBoundaryTests(unittest.TestCase):
                 match = re.fullmatch(r'(\d{8}_\d{6}_[a-f0-9]{8}):(?:(hole_\d{2}_))?(\d+)', row['shot_id'])
                 self.assertIsNotNone(match)
                 session, scope, number = match.groups()
-                path = ROOT/'automation_debug/runs'/session/f'{scope or ""}shot_{int(number):02d}_result.json'
+                path = replay_fixture(f'runs/{session}/{scope or ""}shot_{int(number):02d}_result.json')
                 payload = json.loads(path.read_text(encoding='utf-8-sig'))
                 before, after = payload['before'], payload['after']
                 self.assertIs(before['player'], True)

@@ -2,8 +2,8 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 import time
 
 from automation_core import StrokeReference
@@ -13,14 +13,16 @@ from runtime_compat import resolve_calibration_path
 def _save_new_recording(destination, data):
     StrokeReference.from_data(data)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(dir=destination.parent, delete=False) as stream:
-        temporary = Path(stream.name)
-        stream.write(json.dumps(data, indent=2).encode('utf-8'))
+    payload = json.dumps(data, indent=2, allow_nan=False).encode('utf-8')
+    fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        # A hard link publishes the validated file without overwriting an existing recording.
-        destination.hardlink_to(temporary)
-    finally:
-        temporary.unlink(missing_ok=True)
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+    except BaseException:
+        destination.unlink(missing_ok=True)
+        raise
 
 
 def record_stroke(controller, destination, countdown, timeout=30):
@@ -35,7 +37,7 @@ def record_stroke(controller, destination, countdown, timeout=30):
         time.sleep(.02)
 
     hwnd = controller.find_target_window()
-    print('Ready. Focus WGT, then perform one manual swing or putt and its accuracy click.', flush=True)
+    print('Ready to calibrate automation. Focus the game window, then perform one manual swing or putt and its accuracy click.', flush=True)
     deadline = time.perf_counter() + timeout
     rect = None
     started = None

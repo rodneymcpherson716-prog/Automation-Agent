@@ -14,6 +14,8 @@ def _number(value, low, high):
 
 def observe_wind_trigger(state, evidence, shot_id):
     """Return a labeled, untrained telemetry record or None if unverified."""
+    if not isinstance(shot_id, str) or not shot_id:
+        return None
     if not isinstance(evidence, dict):
         return None
     trace = evidence.get('accuracy_trace')

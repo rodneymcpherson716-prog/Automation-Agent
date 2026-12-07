@@ -10,9 +10,10 @@ import math
 from pathlib import Path
 import re
 
+from config import get_player, player_display_name
 from runtime_compat import FORMAT_LAYOUT_UNCALIBRATED, TEAM_HUD_READER_ID
 
-PLAYER='tigerwould52'
+PLAYER=get_player()
 FORMATS={'SOLO_STROKE','MATCH_PLAY','ALTERNATE_SHOT','STROKE_PLAY','BEST_BALL','SKINS'}
 MULTIPLAYER=FORMATS-{'SOLO_STROKE'}
 LIVE_FORMATS=FORMATS-{'BEST_BALL'}  # Label recognized; application-specific rules not verified yet.
@@ -65,7 +66,8 @@ def agreed(values):
     return values[0] if all(value==values[0] for value in values) else None
 
 
-def parse_context(text,player=PLAYER):
+def parse_context(text,player=None):
+    player = get_player() if player is None else player
     """Parse labelled facts; never turn a profile name or Swing into a turn."""
     result={}
     conflicts=set()
@@ -178,9 +180,9 @@ def combine_context(readings,now):
     return result
 
 
-def turn_permission(context,now,player=PLAYER,max_age=4):
+def turn_permission(context,now,player=None,max_age=4):
     why=[]
-    player=name(player)
+    player=name(get_player() if player is None else player)
     age=now-context.get('observed_at',float('-inf'))
     if not 0<=age<=max_age:
         why.append('turn evidence stale or absent')
@@ -201,13 +203,25 @@ def turn_permission(context,now,player=PLAYER,max_age=4):
         and solo_evidence.get('swing_and_meter_visible') is True
         and solo_evidence.get('multiplayer_conflicts_absent') is True
     )
-    if context.get('layout_verified') is not True and not solo_ready:
+    dynamic_mp_ready = (
+        context.get('source') == 'dynamic_multiplayer_live_hud'
+        and context.get('multiplayer_session_confirmed') is True
+        and context.get('format') in LIVE_FORMATS
+        and context.get('format') in MULTIPLAYER
+        and context.get('turn_state') == 'OWN_READY'
+        and context.get('ready_controls') is True
+        and context.get('active_player') == player
+        and context.get('ball_owner') == player
+        and 2 <= len(context.get('players', [])) <= 4
+        and context.get('seconds_left') is not None
+    )
+    if context.get('layout_verified') is not True and not solo_ready and not dynamic_mp_ready:
         why.append('solo HUD unverified' if solo_evidence else FORMAT_LAYOUT_UNCALIBRATED)
     if context.get('stable_frames',0)<2:
         why.append('turn not stable across two captured frames')
     if context.get('turn_state') in ('WATCHING_TEAMMATE','WATCHING_OPPONENT'):
         why.append(context['turn_state'].lower().replace('_',' ')+'; our swing is forbidden')
-    if context.get('source')==TEAM_HUD_READER_ID and (
+    if context.get('source') in (TEAM_HUD_READER_ID, 'dynamic_multiplayer_live_hud') and (
             context.get('turn_state')!='OWN_READY' or context.get('ready_controls') is not True):
         why.append('our ready swing controls are not verified in the multiplayer HUD')
     fmt=context.get('format')
@@ -229,7 +243,7 @@ def turn_permission(context,now,player=PLAYER,max_age=4):
     if player not in roster or len(roster)!=len(set(roster)):
         why.append('player roster unverified')
     if active!=player:
-        why.append('active player is not verified as Tigerwould52')
+        why.append(f'active player is not verified as {player_display_name(player)}')
     if fmt=='SOLO_STROKE' and roster!=[player]:
         why.append('solo roster contains another player')
     if fmt in MULTIPLAYER and len(roster)<2:
@@ -280,7 +294,8 @@ def swing_budget(context,now,stroke_seconds=12.,margin=3.):
                 reasons=[] if usable>=stroke_seconds else ['insufficient verified turn time for a complete stroke'])
 
 
-def concession_decision(context,control,now,player=PLAYER,max_feet=2.0):
+def concession_decision(context,control,now,player=None,max_feet=2.0):
+    player = get_player() if player is None else player
     why=[]
     try:
         limit=concession_limit(max_feet)
@@ -337,19 +352,30 @@ def concession_decision(context,control,now,player=PLAYER,max_feet=2.0):
                 action='concede_putt' if not why else 'wait',format=fmt)
 
 
+def aim_linked_to_pin(state):
+    lock = state.get('target_hole_link')
+    return (state.get('distance_source') == 'verified_hole_hud'
+            or isinstance(lock, dict) and lock.get('source') == 'visible_lock_beside_target')
+
+
+def current_aim_hazards(state):
+    return sorted((h for h in state.get('verified_hazards', []) or []
+                   if isinstance(h, dict) and h.get('unit') == 'yd' and h.get('current_aim') is True
+                   and h.get('kind') in ('WATER', 'BUNKER')
+                   and type(h.get('start')) in (int, float) and type(h.get('end')) in (int, float)
+                   and 0 < h['start'] < h['end'] <= 650), key=lambda h: h['start'])
+
+
 def strategy(state):
     """Plan along the existing aim. Never infer water from a blue sky pixel."""
     result=dict(target=state.get('distance'),tee_full_power=False,aim_adjustment=False,
                 hazards_verified=False,lie_verified=state.get('lie') is not None,reasons=[])
     tee=(state.get('shot')==1 and state.get('mode')=='FULL' and state.get('lie')=='TEE')
     result['tee_full_power']=tee
-    hazards=state.get('verified_hazards',[])
-    relevant=[h for h in hazards if h.get('unit')=='yd' and h.get('current_aim') is True and h.get('kind') in ('WATER','BUNKER')
-              and isinstance(h.get('start'),(int,float)) and isinstance(h.get('end'),(int,float))
-              and 0<h['start']<h['end']<=650]
+    relevant=current_aim_hazards(state)
     result['hazards_verified']=bool(relevant)
-    if state.get('unit')=='yd' and relevant:
-        for hazard in sorted(relevant,key=lambda h:h['start']):
+    if state.get('unit')=='yd' and state.get('distance') is not None and relevant:
+        for hazard in relevant:
             if hazard['start']<=state['distance']<=hazard['end']:
                 result['target']=max(.5,hazard['start']-10.)
                 result['reasons'].append('fixed-aim lay-up before verified '+hazard['kind'].lower())

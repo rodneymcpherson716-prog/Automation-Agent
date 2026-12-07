@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import sqlite3
 
+from config import player_display_name
 from learning_data import number
 from runtime_compat import RUNTIME_DATA_DIR, resolve_runtime_data_path
 
@@ -64,7 +65,7 @@ def _insert(connection, artifact, capture):
             or not shot_id[len(run_id) + 1:] or outcome not in ('next', 'complete')
             or not isinstance(before, dict) or not isinstance(checks, dict)
             or checks.get('before_tigerwould52_turn') is not True):
-        raise ValueError('Capture lacks a verified Tigerwould52 shot and outcome')
+        raise ValueError(f'Capture lacks a verified {player_display_name()} shot and outcome')
     hole, stroke = before.get('hole'), before.get('shot')
     if type(hole) is not int or not 1 <= hole <= 18 or type(stroke) is not int or stroke < 1:
         raise ValueError('Capture has an invalid hole or stroke number')
@@ -73,9 +74,14 @@ def _insert(connection, artifact, capture):
     distance = before.get('distance')
     if checks.get('before_distance') is not True or unit not in ('yd', 'ft') or not number(distance):
         distance, unit = None, None
-    elevation = before.get('elevation_ft') if checks.get('before_elevation') is True else None
+    elevation_raw = before.get('elevation_ft') if checks.get('before_elevation') is True else None
+    elevation = elevation_raw if number(elevation_raw, -500, 500) else None
     wind = before.get('wind') if checks.get('before_wind') is True else None
     wind = wind if isinstance(wind, dict) else {}
+    wind_low = wind.get('low_mph') if number(wind.get('low_mph'), 0, 100) else None
+    wind_high = wind.get('high_mph') if number(wind.get('high_mph'), 0, 100) else None
+    wind_dx = wind.get('screen_dx') if number(wind.get('screen_dx'), -1, 1) else None
+    wind_dy = wind.get('screen_dy') if number(wind.get('screen_dy'), -1, 1) else None
     swing = capture.get('swing')
     swing = swing if isinstance(swing, dict) else {}
     requested = swing.get('requested_power_fraction')
@@ -85,10 +91,10 @@ def _insert(connection, artifact, capture):
         hole=hole, stroke=stroke, outcome=outcome,
         mode=before.get('mode'), club=before.get('club_name'),
         target_distance=distance, target_unit=unit, elevation_ft=elevation,
-        wind_low_mph=wind.get('low_mph'), wind_high_mph=wind.get('high_mph'),
-        wind_screen_dx=wind.get('screen_dx'), wind_screen_dy=wind.get('screen_dy'),
+        wind_low_mph=wind_low, wind_high_mph=wind_high,
+        wind_screen_dx=wind_dx, wind_screen_dy=wind_dy,
         requested_power_fraction=requested if number(requested, 0, 1) else None,
-        observed_power_fraction=observed if checks.get('actual_meter_power') is True else None,
+        observed_power_fraction=observed if (checks.get('actual_meter_power') is True and number(observed, 0, 1)) else None,
         capture_json=json.dumps(capture, default=str, allow_nan=False),
     )
     return connection.execute(INSERT, row).rowcount == 1
@@ -97,12 +103,15 @@ def _insert(connection, artifact, capture):
 def _connect(database):
     database = Path(database)
     database.parent.mkdir(parents=True, exist_ok=True)
-    return sqlite3.connect(database, timeout=.25)
+    connection = sqlite3.connect(database, timeout=5.0)
+    connection.execute('PRAGMA journal_mode = WAL')
+    return connection
 
 
 def _prepare(connection):
     connection.execute(SCHEMA)
     connection.execute('CREATE INDEX IF NOT EXISTS shots_run_hole ON shots (run_id, hole, stroke)')
+    connection.execute('CREATE INDEX IF NOT EXISTS shots_mode ON shots (mode)')
 
 
 def record_capture(database, artifact, capture):

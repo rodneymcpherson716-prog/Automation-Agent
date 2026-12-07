@@ -12,6 +12,8 @@ from context_manager import GameCoordinator,putt_measurement_masks
 from vision_engine import triangle_vector,quick_putt_badge,_visible_decimal_text
 from game_state import turn_permission,PLAYER
 
+from fixture_support import load_replay_image, replay_run_dir
+
 ROOT=Path(__file__).resolve().parent
 LOCAL=Path(__file__).parent
 RECT=dict(left=37,top=46,width=1288,height=728)
@@ -21,9 +23,10 @@ class PuttFreshnessTests(unittest.TestCase):
     def setUpClass(cls):
         live.setup()
         paths=[LOCAL/f'probe_{i}.png' for i in (0,1)]
-        if not all(p.is_file() for p in paths):
-            paths=[ROOT/f'automation_debug/putt_freshness_{i}_20261112.png' for i in (0,1)]
-        cls.frames=[cv2.imread(str(p)) for p in paths]
+        if all(p.is_file() for p in paths):
+            cls.frames=[cv2.imread(str(p)) for p in paths]
+        else:
+            cls.frames=[load_replay_image(f'putt_freshness_{i}_20261112.png') for i in (0,1)]
         cls.sign=live.find_distance_sign(cls.frames[0])
         f=cls.frames[0];h,w=f.shape[:2]
         vector=triangle_vector(f[int(.064*h):int(.097*h),int(.061*w):int(.078*w)])
@@ -71,7 +74,7 @@ class PuttFreshnessTests(unittest.TestCase):
         self.assertFalse(c['permission']['allowed'])
 
     def test_final_turn_check_recaptures_the_actual_animated_flag(self):
-        run=LOCAL/'automation_debug/runs/20261121_125508_3c47a9e1'
+        run=replay_run_dir('20261121_125508_3c47a9e1')
         old,covered,fresh=[cv2.imread(str(run/f'hole_01_context_{i:05d}.png')) for i in (1,2,3)]
         self.assertTrue(all(frame is not None for frame in (old,covered,fresh)))
         sign=live.find_distance_sign(old)
@@ -188,7 +191,7 @@ class PuttFreshnessTests(unittest.TestCase):
         def capture(*args):clock[0]+=12;calls.append(clock[0]);return self.frames[0]
         def inspect(*args):return dict(observed_at=clock[0],permission=dict(allowed=True))
         game.inspect_ready.side_effect=inspect
-        safety=Mock();safety.wait.side_effect=lambda seconds:clock.__setitem__(0,clock[0]+seconds)
+        safety=Mock(complete_round=True);safety.wait.side_effect=lambda seconds:clock.__setitem__(0,clock[0]+seconds)
         with patch.object(live,'GAME',game),patch.object(live,'capture',side_effect=capture),patch.object(live,'shot_state',side_effect=lambda frame:deepcopy(state)),patch.object(live,'readiness_problems',return_value=[]),patch.object(live,'diagnostic_state'),patch.object(live.time,'perf_counter',side_effect=lambda:clock[0]):
             result,_=live.stable_state(safety,None,RECT,timeout=30)
         self.assertEqual(len(calls),2)
@@ -198,10 +201,9 @@ class PuttFreshnessTests(unittest.TestCase):
         clock=[0.];game=Mock();game.observer.solo_confirmed=True
         def capture(*args):clock[0]+=12;return self.frames[0]
         game.inspect_ready.side_effect=lambda *args:dict(observed_at=clock[0]-5,permission=dict(allowed=True))
-        safety=Mock();safety.wait.side_effect=lambda seconds:clock.__setitem__(0,clock[0]+seconds)
-        with patch.object(live,'GAME',game),patch.object(live,'capture',side_effect=capture),patch.object(live,'shot_state',side_effect=lambda frame:deepcopy(self.state)),patch.object(live,'readiness_problems',side_effect=lambda *args:[]),patch.object(live,'diagnostic_state'),patch.object(cv2,'imwrite'),patch.object(live.time,'perf_counter',side_effect=lambda:clock[0]):
-            with self.assertRaisesRegex(RuntimeError,'fresh verified putt HUD'):
-                live.stable_state(safety,None,RECT,timeout=30)
+        safety=Mock(complete_round=True);safety.wait.side_effect=lambda seconds:clock.__setitem__(0,clock[0]+seconds)
+        with patch.object(live,'GAME',game),patch.object(live,'capture',side_effect=capture),patch.object(live,'shot_state',side_effect=lambda frame:deepcopy(self.state)),patch.object(live,'readiness_problems',side_effect=lambda *args,**kwargs:[]),patch.object(live,'diagnostic_state'),patch.object(cv2,'imwrite'),patch.object(live.time,'perf_counter',side_effect=lambda:clock[0]):
+            self.assertIsNone(live.stable_state(safety,None,RECT,timeout=30))
 
     def test_current_missing_player_is_not_replaced_with_prior_player_before_input(self):
         observer=SimpleNamespace(solo_confirmed=False,observe=Mock())
@@ -219,7 +221,7 @@ class PuttFreshnessTests(unittest.TestCase):
 class LiveGreenDecimalTests(unittest.TestCase):
     def test_short_putt_rechecks_decimal_after_one_pixel_badge_border_change(self):
         live.setup()
-        run=LOCAL/'automation_debug/runs/20261126_004514_e82c52a1'
+        run=replay_run_dir('20261126_004514_e82c52a1')
         old,fresh=[cv2.imread(str(run/f'hole_01_context_{index:05d}.png')) for index in (5,6)]
         self.assertTrue(all(frame is not None for frame in (old,fresh)))
         sign=live.find_distance_sign(old)
@@ -232,7 +234,7 @@ class LiveGreenDecimalTests(unittest.TestCase):
 
     def test_birdie_putt_rechecks_both_digits_of_eleven_inches(self):
         live.setup()
-        run=LOCAL/'automation_debug/runs/20261126_002605_7d3da041'
+        run=replay_run_dir('20261126_002605_7d3da041')
         for name in ('hole_01_stopped_frame.png','hole_01_post_shot_read_1795674604319273200.png'):
             with self.subTest(name=name):
                 frame=cv2.imread(str(run/name))
@@ -247,7 +249,7 @@ class LiveGreenDecimalTests(unittest.TestCase):
                 self.assertNotEqual(changed,badge)
 
     def test_birdie_putt_confirms_fractional_elevation_after_threshold_disagreement(self):
-        run=LOCAL/'automation_debug/runs/20261122_124116_eb483400'
+        run=replay_run_dir('20261122_124116_eb483400')
         live.setup()
         for name in ('initial_geometry.png','hole_01_context_00005.png'):
             with self.subTest(name=name):
@@ -261,8 +263,7 @@ class LiveGreenDecimalTests(unittest.TestCase):
 
     def test_fringe_putt_confirms_distance_after_threshold_disagreement(self):
         live.setup()
-        path=LOCAL/'automation_debug/runs/20261122_130125_497be5c6/initial_geometry.png'
-        frame=cv2.imread(str(path))
+        frame=load_replay_image('runs/20261122_130125_497be5c6/initial_geometry.png')
         self.assertIsNotNone(frame)
         sign=live.find_distance_sign(frame)
         badge=quick_putt_badge(frame,sign,live.ocr_text)
@@ -274,7 +275,7 @@ class LiveGreenDecimalTests(unittest.TestCase):
                  '20261122_051851_85c8a17e/initial_geometry.png')
         for path in paths:
             with self.subTest(path=path):
-                frame=cv2.imread(str(LOCAL/'automation_debug/runs'/path))
+                frame=load_replay_image('runs/' + path)
                 self.assertIsNotNone(frame)
                 badge=quick_putt_badge(frame,live.find_distance_sign(frame),live.ocr_text)
                 self.assertEqual(badge,dict(distance=32.8,unit='ft',elevation_ft=1.0))
@@ -282,9 +283,9 @@ class LiveGreenDecimalTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         live.setup()
-        run=ROOT/'automation_debug/runs/20261118_025714_0df1a399'
+        cls.run_dir=replay_run_dir('20261118_025714_0df1a399')
         cls.cases=[]
-        for path in sorted(run.glob('*post_shot_read*.json')):
+        for path in sorted(cls.run_dir.glob('*post_shot_read*.json')):
             state=json.loads(path.read_text(encoding='utf-8-sig'))
             if state.get('mode')=='PUTT' and state.get('distance')==21.9:
                 cls.cases.append((cv2.imread(str(path.with_suffix('.png'))),state))
@@ -316,7 +317,7 @@ class LiveGreenDecimalTests(unittest.TestCase):
     def test_actual_green_transition_reaches_the_putting_handoff(self):
         old,state=self.cases[0]
         fresh,_=self.cases[-1]
-        run=ROOT/'automation_debug/runs/20261118_025714_0df1a399'
+        run=self.run_dir
         before=json.loads((run/'hole_01_shot_03_plan.json').read_text())['state']
         motion=Mock()
         motion.report.return_value=json.loads((run/'hole_01_shot_03_motion.json').read_text())

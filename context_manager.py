@@ -17,11 +17,15 @@ import cv2
 import numpy as np
 import pytesseract
 
+from agent.round_recovery import observation_windows
+from config import get_player, is_supported_frame_size
 from game_state import (PLAYER, combine_context, turn_permission, swing_budget,
                       concession_decision, strategy,parse_context,GamePolicy,
+                      aim_linked_to_pin, current_aim_hazards,
                       ALTERNATE_SHOT_TURN_SECONDS)
 from vision_engine import triangle_vector
-from terrain_handler import BUNKER_BLOCK_REASON, bunker_calibration_plan, is_bunker_state
+from exceptions.cleanup import preserve_failure
+from terrain_handler import BUNKER_BLOCK_REASON, bunker_calibration_plan, bunker_escape_plan, is_bunker_state
 from runtime_compat import TEAM_HUD_READER_ID, resolve_calibration_path
 
 REGIONS={
@@ -103,10 +107,10 @@ class ControllerLock:
             raise RuntimeError('Controller lock is already held')
         self.path.parent.mkdir(parents=True,exist_ok=True)
         stream=self.path.open('a+b')
-        if stream.seek(0,2)==0:
-            stream.write(b'0');stream.flush()
-        stream.seek(0)
         try:
+            if stream.seek(0,2)==0:
+                stream.write(b'0');stream.flush()
+            stream.seek(0)
             if os.name=='nt':
                 import msvcrt
                 msvcrt.locking(stream.fileno(),msvcrt.LK_NBLCK,1)
@@ -200,7 +204,7 @@ def verified_bunker_readings(readings, frame=None):
     """Verify bunker lie from the full HUD label."""
 
     if frame is None or not any(
-        re.search(r"\bBUNKER\b",
+        re.search(r"\b(?:BUNKER|[A-Z]{1,4}KER)\b|\d{1,3}\s*[-\u2013\u2014]\s*\d{1,3}\s*%",
                   str(r.get("text", "")), re.I)
         for r in readings
     ):
@@ -208,7 +212,7 @@ def verified_bunker_readings(readings, frame=None):
 
     h, w = frame.shape[:2]
 
-    if abs(w - 1288) > 10 or abs(h - 728) > 10:
+    if not is_supported_frame_size(w, h):
         return None
 
     patch = frame[
@@ -263,11 +267,10 @@ def verified_bunker_readings(readings, frame=None):
             ))
         ]
 
-        if (len(labels) != 1 or
-            len(ranges) != 1 or
-            min(labels[0], ranges[0][1]) < 85):
+        if len(labels) != 1 or len(ranges) != 1 or labels[0] < 85:
             return None
 
+        range_conf = ranges[0][1]
         low, high = map(
             int, ranges[0][0].groups()
         )
@@ -275,9 +278,32 @@ def verified_bunker_readings(readings, frame=None):
         if not 0 < low <= high <= 100:
             return None
 
+        if range_conf < 85:
+            if range_conf < 70:
+                return None
+            # Confirm the exact same range on an inverted padded grayscale crop
+            # when light sand behind the translucent bar depresses hyphen/% conf.
+            gray_patch = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
+            inv_big = cv2.resize(255 - gray_patch, None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)
+            inv_pad = cv2.copyMakeBorder(inv_big, 16, 16, 16, 16, cv2.BORDER_CONSTANT, value=255)
+            try:
+                inv_data = pytesseract.image_to_data(
+                    inv_pad, config="--psm 7", timeout=2, output_type=pytesseract.Output.DICT
+                )
+            except RuntimeError:
+                return None
+            inv_confs = [
+                float(c) for t, c in zip(inv_data["text"], inv_data["conf"])
+                if (m := re.fullmatch(r"(\d{1,3})[-\u2013\u2014](\d{1,3})%", str(t).upper().strip()))
+                and tuple(map(int, m.groups())) == (low, high)
+            ]
+            if not inv_confs or max(inv_confs) < 85:
+                return None
+            range_conf = max(inv_confs)
+
         verified.append((
             (low, high),
-            min(labels[0], ranges[0][1]) / 100
+            min(labels[0], range_conf) / 100
         ))
 
     if verified[0][0] != verified[1][0]:
@@ -292,13 +318,24 @@ def verified_bunker_readings(readings, frame=None):
 
 class ContextObserver:
     def __init__(self,root,session=None,reader=text_data,policy=None,ready_reader=None,
-                 solo_confirmed=False,practice_shot_seconds=0):
+                 solo_confirmed=False,practice_shot_seconds=0,clock_overlay=None,
+                 visual_clock_seconds=0,multiplayer_confirmed=False,
+                 multiplayer_players=4,multiplayer_format='STROKE_PLAY'):
         self.root=Path(root)
         self.session=session
         self.reader=reader
+        self.clock_overlay=clock_overlay
+        self.visual_clock_seconds=int(visual_clock_seconds or 0)
+        self._visual_clock_key=None
+        self._visual_deadline=None
         # Explicit per-run selection by the user; not inferred from a lone
         # username or from the presence of the Swing button.
         self.solo_confirmed=bool(solo_confirmed)
+        self.multiplayer_confirmed=bool(multiplayer_confirmed)
+        self.multiplayer_players=int(multiplayer_players)
+        self.multiplayer_format=str(multiplayer_format)
+        if self.solo_confirmed and self.multiplayer_confirmed:
+            raise ValueError('Cannot combine solo_confirmed and multiplayer_confirmed')
         if practice_shot_seconds not in (0,60,90) or practice_shot_seconds and not self.solo_confirmed:
             raise ValueError('Practice shot clock requires confirmed solo play and 60 or 90 seconds')
         self.practice_shot_seconds=practice_shot_seconds
@@ -339,6 +376,14 @@ class ContextObserver:
             if data.get('reader')==TEAM_HUD_READER_ID and self.layout_verified:
                 from multiplayer_hud import TeamHudReader
                 self.team_hud=TeamHudReader(self.root,data,reader,ready_reader)
+        if self.multiplayer_confirmed and self.team_hud is None:
+            from multiplayer_hud import DynamicMultiplayerHudReader
+            self.team_hud=DynamicMultiplayerHudReader(
+                reader,
+                ready_reader,
+                expected_players=self.multiplayer_players,
+                game_format=self.multiplayer_format,
+            )
 
     def read_hud(self,frame):
         if self.team_hud is None:
@@ -358,12 +403,23 @@ class ContextObserver:
         spec=self.control_spec
         if not spec or spec.get('verified_control') is not True or spec.get('label')!='CONCEDE PUTT':
             return None
-        template=(self.root/spec['template']).resolve()
+        template_rel = spec.get('template')
+        if not isinstance(template_rel, str) or not template_rel:
+            return None
+        template=(self.root/template_rel).resolve()
         if not template.is_relative_to(self.root.resolve()) or not template.is_file():
             return None
-        if hashlib.sha256(template.read_bytes()).hexdigest()!=spec.get('sha256'):
-            return None
-        sample=cv2.imread(str(template))
+        stat = template.stat()
+        cache = getattr(self, '_control_template_cache', None)
+        cache_key = (str(template), stat.st_mtime_ns, stat.st_size, spec.get('sha256'))
+        if cache is not None and cache[0] == cache_key:
+            sample = cache[1]
+        else:
+            raw = template.read_bytes()
+            if hashlib.sha256(raw).hexdigest()!=spec.get('sha256'):
+                return None
+            sample=cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+            self._control_template_cache = (cache_key, sample)
         if sample is None or sample.std()<8 or any(a>b for a,b in zip(sample.shape[:2],frame.shape[:2])):
             return None
         _,score,_,xy=cv2.minMaxLoc(cv2.matchTemplate(frame,sample,cv2.TM_CCOEFF_NORMED))
@@ -392,8 +448,13 @@ class ContextObserver:
             context['layout_verified']=False  # The saved team layout is absent.
         if hud is not None:
             context['raw']['team_hud']=hud
-            context['source']=TEAM_HUD_READER_ID
-            context['layout_verified']=self.layout_verified and hud['valid']
+            hud_source=hud.get('source') or TEAM_HUD_READER_ID
+            context['source']=hud_source
+            if hud_source=='dynamic_multiplayer_live_hud' and self.multiplayer_confirmed:
+                context['multiplayer_session_confirmed']=True
+                context['layout_verified']=bool(hud.get('valid'))
+            else:
+                context['layout_verified']=self.layout_verified and hud['valid']
             if hud['valid']:
                 for key in ('format','players','teams','active_player','ball_owner','ball_team',
                             'turn_state','seconds_left','shot_label','ready_controls'):
@@ -409,6 +470,8 @@ class ContextObserver:
             # Current team geometry and the watching banner still veto input.
             # Optional hazard/concession/stat attribution stays unverified.
             if fixed_solo_panel and region not in ('lie','watch_banner'):
+                continue
+            if (self.multiplayer_confirmed and region != 'lie'):
                 continue
             if hud is not None and region in ('match_header','players_turn','turn_header','watch_banner'):
                 continue
@@ -486,7 +549,7 @@ class ContextObserver:
                 or bool(context.get('teams'))
                 or len(context.get('players',[]))>1
                 or context.get('turn_state') in ('WATCHING_TEAMMATE','WATCHING_OPPONENT')
-                or context.get('active_player') not in (None,PLAYER)
+                or context.get('active_player') not in (None,get_player())
             )
             header_visible=state.get('player') is True
             controls_visible=bool(self.solo_ready_reader(frame)) if (
@@ -497,8 +560,9 @@ class ContextObserver:
                           multiplayer_conflicts_absent=not conflicts_present)
             context['solo_evidence']=evidence
             if header_visible and controls_visible and not conflicts_present:
-                context.update(format='SOLO_STROKE',players=[PLAYER],active_player=PLAYER,
-                               ball_owner=PLAYER,turn_state='OWN_READY',ready_controls=True,
+                player_id=get_player()
+                context.update(format='SOLO_STROKE',players=[player_id],active_player=player_id,
+                               ball_owner=player_id,turn_state='OWN_READY',ready_controls=True,
                                solo_session_confirmed=True,
                                source='solo_user_confirmed_live_hud')
             # Do not mark an unknown visual layout as calibrated. The verified
@@ -519,6 +583,14 @@ class ContextObserver:
         if (all(value is not None for value in clock_key)
                 and context.get('active_player') in context.get('players',[])
                 and clock_key!=self.clock_turn_key):
+            self.turn_deadline=None
+            self.clock_turn_key=clock_key
+        elif (self.multiplayer_confirmed and context.get('active_player') in context.get('players',[])
+              and (self.clock_turn_key is None
+                   or self.clock_turn_key[3]!=context.get('active_player')
+                   or (self.turn_deadline is not None and captured > self.turn_deadline + 1))):
+            # In live multiplayer, switching players or starting a new turn after
+            # the previous turn's deadline must always reset turn_deadline cleanly.
             self.turn_deadline=None
             self.clock_turn_key=clock_key
         remaining=context.get('seconds_left')
@@ -552,6 +624,26 @@ class ContextObserver:
                                        deadline=candidate,seconds=self.practice_shot_seconds)
         if self.turn_deadline is not None:
             context['timer_deadline']=self.turn_deadline
+            if self.clock_overlay is not None:
+                self.clock_overlay.update(
+                    deadline=self.turn_deadline,
+                    limit=self.practice_shot_seconds or self.visual_clock_seconds or 60,
+                    hole=state.get('hole'),
+                    shot=state.get('shot'),
+                )
+        elif self.clock_overlay is not None and self.visual_clock_seconds > 0:
+            hole, shot = state.get('hole'), state.get('shot')
+            if type(hole) is int and type(shot) is int:
+                vkey = (hole, shot)
+                if vkey != self._visual_clock_key:
+                    self._visual_clock_key = vkey
+                    self._visual_deadline = min(captured, state.get('captured_at', captured)) + self.visual_clock_seconds
+                self.clock_overlay.update(
+                    deadline=self._visual_deadline,
+                    limit=self.visual_clock_seconds,
+                    hole=hole,
+                    shot=shot,
+                )
         context['stable_frames']=self.count
         self.last_key,self.last_time=key,captured
         context['concede_control']=self.control(frame)
@@ -881,7 +973,24 @@ class GameCoordinator:
                                           fresh[int(y1*h):int(y2*h),int(x1*w):int(x2*w)])
                            for x1,y1,x2,y2 in bounds))
         if not identical:
-            if not (self.observer.solo_confirmed is True and self.elevation_reader is not None
+            mp_reverified = False
+            if self.observer.multiplayer_confirmed and state.get('player') is True:
+                if state.get('mode') == 'PUTT' and self.putt_reader is not None:
+                    decoded = self.putt_reader(fresh, sign)
+                    mp_reverified = bool(
+                        decoded is not None
+                        and decoded.get('distance') == state.get('distance')
+                        and decoded.get('unit') == state.get('unit')
+                        and decoded.get('elevation_ft') == state.get('elevation_ft')
+                    )
+                elif self.distance_reader is not None:
+                    dist = self.distance_reader(fresh, sign)
+                    mp_reverified = bool(
+                        dist is not None
+                        and (dist.value, dist.unit) == (state.get('distance'), state.get('unit'))
+                    )
+            if not mp_reverified and not (
+                    self.observer.solo_confirmed is True and self.elevation_reader is not None
                     and state.get('player') is True and state.get('mode') in ('FULL','PITCH','CHIP')
                     and _solo_static_hud_unchanged(frame,fresh,state,self.elevation_reader,self.distance_reader)):
                 return frame,captured
@@ -901,9 +1010,12 @@ class GameCoordinator:
                                proof='identical_crops' if identical else 'verified_solo_hud')
         return fresh,stamp
 
-    def require_turn(self,safety,sct,rect,state,*,strict_conditions=False):
+    def require_turn(self,safety,sct,rect,state,*,strict_conditions=False,ranked=False):
         safety.check()
-        required=('hole','shot','distance','unit','mode','club_range','club_unit','club_name','elevation_ft')
+        required=('hole','shot','distance','unit','mode','club_range','club_unit','club_name')
+        if (getattr(safety, 'complete_round', False) is not True
+                or state.get('mode') == 'PUTT' or state.get('elevation_ft') is not None):
+            required+=('elevation_ft',)
         source=state.get('distance_source')
         pinned=(state.get('mode')=='PUTT' and self.read_state_from_source is not None
                 and source in ('floating_target','verified_hole_hud'))
@@ -940,6 +1052,8 @@ class GameCoordinator:
             safety.wait(.15)
         if state.get('wind') and not current.get('wind'):
             raise RuntimeError('Wind became unreadable before input; re-observe before swinging')
+        if ranked and not aim_linked_to_pin(current):
+            raise RuntimeError('The pin link became unreadable before input; replan before swinging')
         if strict_conditions and current.get('spin_indicator')!=state.get('spin_indicator'):
             raise RuntimeError('Spin changed before the bunker calibration stroke; replan before swinging')
         if state.get('wind') and current.get('wind'):
@@ -1017,10 +1131,77 @@ class GameCoordinator:
         started=time.perf_counter()
         report_at=started-6
         solo_hint_shown=False
-        while time.perf_counter()-started<timeout:
+        completing_round = getattr(safety, 'complete_round', False) is True
+        mp_confirmed = getattr(self.observer, 'multiplayer_confirmed', False) is True
+        effective_timeout = max(timeout, 600) if mp_confirmed else timeout
+        wait_progress = [0]
+        def _turn_progress():
+            return wait_progress[0]
+        for _ in observation_windows(
+            safety, effective_timeout, 'Waiting for verified turn controls',
+            started=started, progress=_turn_progress if mp_confirmed else None,
+        ):
             safety.check()
             captured=time.perf_counter()
             frame=self.capture(sct,rect)
+            if mp_confirmed:
+                # Fast-path multiplayer turn polling: avoid 10-15s full shot OCR
+                # during opponent turns, animations, or transitions.
+                quick_hud = self.observer.read_hud(frame)
+                if not quick_hud or not quick_hud.get('valid') or quick_hud.get('turn_state') != 'OWN_READY':
+                    if quick_hud and quick_hud.get('turn_state') in (
+                        'WATCHING_OPPONENT', 'WATCHING_TEAMMATE', 'OTHER_PLAYER_ACTIVE', 'OWN_SHOT_IN_PROGRESS'
+                    ):
+                        wait_progress[0] += 1
+                    now = time.perf_counter()
+                    if now - report_at >= 6:
+                        ts = (quick_hud or {}).get('turn_state') or (quick_hud or {}).get('reason') or 'waiting'
+                        print(f'WAITING FOR VERIFIED TURN (multiplayer): {ts}', flush=True)
+                        report_at = now
+                    safety.wait(.25)
+                    continue
+                wait_progress[0] += 1
+                # Re-capture a fresh frame immediately before observe so slow shot_state
+                # OCR does not expire the 4-second turn freshness budget.
+                state=self.read_state(frame)
+                safety.check()
+                fresh_captured=time.perf_counter()
+                fresh_frame=self.capture(sct,rect)
+                fresh_hud=self.observer.read_hud(fresh_frame)
+                if (fresh_hud and fresh_hud.get('valid') and fresh_hud.get('turn_state') == 'OWN_READY'
+                        and fresh_hud.get('active_player') == quick_hud.get('active_player')
+                        and fresh_hud.get('shot_label') == quick_hud.get('shot_label')):
+                    frame, captured = fresh_frame, fresh_captured
+                state['captured_at']=captured
+                context=self.inspect_ready(safety,sct,rect,frame,state,captured)
+                perm=turn_permission(context,time.perf_counter())
+                if perm['allowed']:
+                    return state,frame
+                if set(perm['reasons']) <= {'turn not stable across two captured frames'}:
+                    # First frame passed every ownership, timer, and control check.
+                    # Confirm stability on a second freshly captured frame right away
+                    # without repeating full shot_state OCR.
+                    safety.wait(.20)
+                    captured2=time.perf_counter()
+                    frame2=self.capture(sct,rect)
+                    hud2=self.observer.read_hud(frame2)
+                    if (hud2 and hud2.get('valid') and hud2.get('turn_state') == 'OWN_READY'
+                            and hud2.get('active_player') == quick_hud.get('active_player')
+                            and hud2.get('shot_label') == quick_hud.get('shot_label')):
+                        state['captured_at']=captured2
+                        context=self.inspect_ready(safety,sct,rect,frame2,state,captured2)
+                        if turn_permission(context,time.perf_counter())['allowed']:
+                            return state,frame2
+                now = time.perf_counter()
+                if now - report_at >= 6:
+                    if self.session:
+                        self.session.event('waiting_for_verified_turn', context=context)
+                    report_at = now
+                    print('WAITING FOR VERIFIED TURN: '+', '.join(context['permission']['reasons']),flush=True)
+                safety.wait(.20)
+                continue
+            if completing_round:
+                captured=time.perf_counter()
             state=self.read_state(frame)
             state['captured_at']=captured
             frame,captured=self.refresh_turn_frame(safety,sct,rect,frame,state,captured)
@@ -1033,10 +1214,15 @@ class GameCoordinator:
                 self.concede(safety,sct,rect,state)
                 if self.completed:
                     return dict(complete=True),frame
-            if self.session and time.perf_counter()-report_at>=6:
-                self.session.event('waiting_for_verified_turn',context=context)
-                report_at=time.perf_counter()
-            print('WAITING FOR VERIFIED TURN: '+', '.join(context['permission']['reasons']),flush=True)
+            now = time.perf_counter()
+            if now - report_at >= 6:
+                if self.session:
+                    self.session.event('waiting_for_verified_turn', context=context)
+                report_at = now
+                if completing_round:
+                    print('WAITING FOR VERIFIED TURN: '+', '.join(context['permission']['reasons']),flush=True)
+            if not completing_round:
+                print('WAITING FOR VERIFIED TURN: '+', '.join(context['permission']['reasons']),flush=True)
             if (not solo_hint_shown and self.observer.solo_confirmed is False
                     and not context.get('format') and solo_header_layout(frame)):
                 print('Solo HUD detected. If this is a solo round, restart with --solo-confirmed.',
@@ -1045,21 +1231,29 @@ class GameCoordinator:
             safety.wait(.25)
         raise RuntimeError('Game format/roster/our active turn not verified before turn-wait limit; no swing')
 
-    def arm_stroke(self,safety,sct,rect,state,reference,*,bunker_trial=None):
+    def arm_stroke(self,safety,sct,rect,state,reference,*,bunker_trial=None,recovery_plan=None,ranked=False):
         # A failed later OCR read must not erase already observed sand evidence.
-        if is_bunker_state(state) and bunker_trial is None:
+        if is_bunker_state(state) and bunker_trial is None and recovery_plan is None:
             raise RuntimeError(BUNKER_BLOCK_REASON)
         planned_lie=state.get('lie')
         planned_percentages=deepcopy((state.get('lie_percent'),state.get('lie_loss_percent')))
         planned_strategy=deepcopy(state.get('strategy'))
-        context=(self.require_turn(safety,sct,rect,state,strict_conditions=True) if bunker_trial is not None
-                 else self.require_turn(safety,sct,rect,state))
+        if ranked:
+            planned_hazards = deepcopy(current_aim_hazards(state))
+            context = self.require_turn(safety,sct,rect,state,ranked=True)
+            if current_aim_hazards(state) != planned_hazards:
+                raise RuntimeError('Aim hazards changed before the selected stroke; replan before swinging')
+        elif bunker_trial is not None:
+            context = self.require_turn(safety,sct,rect,state,strict_conditions=True)
+        else:
+            context = self.require_turn(safety,sct,rect,state)
         if (planned_lie!=state.get('lie') or planned_strategy!=state.get('strategy')
                 or planned_percentages!=(state.get('lie_percent'),state.get('lie_loss_percent'))):
             raise RuntimeError('Lie or strategy changed before stroke; re-observe before swinging')
+        player_id = get_player()
         if bunker_trial is not None:
-            if (context.get('format')!='SOLO_STROKE' or context.get('players')!=[PLAYER]
-                    or context.get('active_player')!=PLAYER or context.get('ball_owner')!=PLAYER):
+            if (context.get('format')!='SOLO_STROKE' or context.get('players')!=[player_id]
+                    or context.get('active_player')!=player_id or context.get('ball_owner')!=player_id):
                 raise RuntimeError('Bunker calibration requires the verified solo player and ball owner')
             fresh=bunker_calibration_plan(state,*bunker_trial['bunker_trial'],
                                           reference=bunker_trial.get('calibration_reference'))
@@ -1070,6 +1264,11 @@ class GameCoordinator:
                 self.session.event('bunker_trial_final_power',planned=bunker_trial['power'],
                                    calculated=fresh['power'],wind=state['wind'])
             bunker_trial.update(fresh)
+        elif recovery_plan is not None:
+            if (context.get('format') != 'SOLO_STROKE' or context.get('players') != [player_id]
+                    or context.get('active_player') != player_id or context.get('ball_owner') != player_id):
+                raise RuntimeError('Bunker escape requires the verified solo player and ball owner')
+            recovery_plan.update(bunker_escape_plan(state))
         elif is_bunker_state(state):
             if state.get('lie')!='BUNKER' or not state.get('lie_percent'):
                 raise RuntimeError('Bunker visible but lie or percentage unverified; no swing')
@@ -1120,11 +1319,17 @@ class GameCoordinator:
                                        threshold_feet=decision['threshold_feet'],
                                        attempted_at_utc=datetime.now(timezone.utc).isoformat())
         self._save_pending()  # A persistence failure stops before mouse-down.
+        presses_before = getattr(safety, 'presses_sent', None)
         try:
-            safety.press()
-            safety.wait(.015)
-        finally:
-            safety.release()
+            with preserve_failure('Release concession click', safety.release):
+                safety.press()
+                safety.wait(.015)
+        except BaseException:
+            if type(presses_before) is int and getattr(safety, 'presses_sent', None) == presses_before:
+                self.pending_concessions.discard(key)
+                self.durable_pending.pop(key, None)
+                self._save_pending()
+            raise
         if self.session:
             self.session.event('concede_putt_input_sent',decision=decision,control=control,
                                outcome_verified=False)

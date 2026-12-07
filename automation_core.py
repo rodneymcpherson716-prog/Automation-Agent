@@ -327,7 +327,10 @@ def plan_power(state, for_selection=False):
         raise ValueError(BUNKER_BLOCK_REASON)
     distance, club = state.get('distance'), state.get('club_range')
     unit, club_unit = state.get('unit'), state.get('club_unit')
-    if distance is None or club is None or distance <= 0 or club <= 0:
+    if (isinstance(distance, bool) or isinstance(club, bool)
+            or not isinstance(distance, (int, float)) or not isinstance(club, (int, float))
+            or not math.isfinite(distance) or not math.isfinite(club)
+            or distance <= 0 or club <= 0):
         raise ValueError('Distance and selected club range must both be verified')
     if unit != club_unit or unit not in ('yd', 'ft'):
         raise ValueError('Target and selected club units disagree')

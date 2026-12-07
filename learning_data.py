@@ -4,10 +4,11 @@ import hashlib
 import json
 import math
 
+from config import get_player
 from environmental_evidence import observe_wind_trigger
 from runtime_compat import BASELINE_MODEL_ID
 
-PLAYER = 'tigerwould52'
+PLAYER = get_player()
 LIES = {'TEE', 'FAIRWAY', 'ROUGH', 'HEAVY ROUGH', 'BUNKER', 'GREEN', 'FRINGE'}
 MODES = {'FULL', 'CHIP', 'PITCH', 'PUTT', 'FLOP', 'PUNCH'}
 BASELINE_VERSION = BASELINE_MODEL_ID
@@ -131,9 +132,10 @@ def verified_lie(state):
 def solo_owner(state):
     c = state.get('game_context') or {}
     e = c.get('solo_evidence') or {}
+    player = get_player()
     return (state.get('player') is True and c.get('source') == 'solo_user_confirmed_live_hud'
-            and c.get('format') == 'SOLO_STROKE' and c.get('players') == [PLAYER]
-            and c.get('active_player') == PLAYER and c.get('ball_owner') == PLAYER
+            and c.get('format') == 'SOLO_STROKE' and c.get('players') == [player]
+            and c.get('active_player') == player and c.get('ball_owner') == player
             and all(e.get(k) is True for k in ('player_header_visible', 'swing_and_meter_visible',
                                                'multiplayer_conflicts_absent', 'user_confirmed')))
 
@@ -201,8 +203,9 @@ def automatic_record(shot_id, session_id, before, after, observed_power, plan=No
                   and not motion.get('capture_error')
                   and (motion.get('scene_motion_observed') is True or motion.get('moving_ball_candidate_tracked') is True))
     # An explicit foreign Shot Stats owner vetoes a solo/profile header.
-    owner = (ac.get('stats_owner') in (None, PLAYER)
-             and (solo_owner(after) or ac.get('stats_owner') == PLAYER
+    player = get_player()
+    owner = (ac.get('stats_owner') in (None, player)
+             and (solo_owner(after) or ac.get('stats_owner') == player
                   and number(ac.get('confidence', {}).get('stats_owner'), .85, 1)))
     stats = stats_values(after.get('fresh_stats'))
     old = stats_values(before.get('previous_stats'))

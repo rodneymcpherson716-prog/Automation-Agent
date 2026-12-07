@@ -6,6 +6,7 @@ audit of the requested recording fields, separate from existing training rules.
 from copy import deepcopy
 import math
 
+from config import get_player
 from learning_data import (PLAYER, automatic_record, number, solo_owner,
                                stats_values, verified_lie)
 
@@ -44,13 +45,14 @@ absolute course coordinates are not supplied by the current readers.
     before, after, plan = deepcopy(before), deepcopy(after or {}), deepcopy(plan or {})
     c, ac = before.get('game_context') or {}, after.get('game_context') or {}
     derived = automatic_record(shot_id, 'capture-audit-only', before, after, actual_power, plan)
+    player = get_player()
     pre_owner = (before.get('player') is True and c.get('permission', {}).get('allowed') is True
-                 and c.get('active_player') == PLAYER and PLAYER in c.get('players', [])
-                 and (c.get('ball_owner') == PLAYER or c.get('format') == 'ALTERNATE_SHOT'
-                      and c.get('teams', {}).get(PLAYER) is not None
-                      and c.get('ball_team') == c['teams'][PLAYER]))
-    stats_owner = (ac.get('stats_owner') in (None, PLAYER)
-                   and (solo_owner(after) or ac.get('stats_owner') == PLAYER
+                 and c.get('active_player') == player and player in c.get('players', [])
+                 and (c.get('ball_owner') == player or c.get('format') == 'ALTERNATE_SHOT'
+                      and c.get('teams', {}).get(player) is not None
+                      and c.get('ball_team') == c['teams'][player]))
+    stats_owner = (ac.get('stats_owner') in (None, player)
+                   and (solo_owner(after) or ac.get('stats_owner') == player
                         and number(ac.get('confidence', {}).get('stats_owner'), .85, 1)))
     attributed = derived['verified']['outcome_attributed']
     result_owner = bool(pre_owner and stats_owner and attributed)
@@ -92,7 +94,7 @@ absolute course coordinates are not supplied by the current readers.
                            observed_meter_power_fraction=actual_power,
                            attributed_game_power_fraction=derived['actual_game_power'] if result_owner else None,
                            ding=ding, raw_accuracy_trace=deepcopy(trace) if isinstance(trace, dict) else None),
-                result=dict(owner=PLAYER if result_owner else None,
+                result=dict(owner=player if result_owner else None,
                             carry_yd=derived['actual']['carry_yd'] if result_owner else None,
                             roll_yd=derived['actual']['roll_yd'] if result_owner else None,
                             final_position=dict(distance_to_hole=final_distance, lie=final_lie,

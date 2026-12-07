@@ -25,10 +25,17 @@ def make_session_factory(database=DEFAULT_DATABASE):
     @event.listens_for(engine, 'connect')
     def enable_foreign_keys(connection, _):
         connection.execute('PRAGMA foreign_keys = ON')
+        connection.execute('PRAGMA busy_timeout = 5000')
+        if str(database) != ':memory:':
+            connection.execute('PRAGMA journal_mode = WAL')
 
     try:
-        with engine.begin() as connection:
-            connection.connection.driver_connection.executescript('BEGIN;\n' + _schema() + '\nCOMMIT;')
+        raw = engine.raw_connection()
+        try:
+            raw.driver_connection.executescript(_schema())
+        finally:
+            raw.close()
+        with engine.connect() as connection:
             metadata = MetaData()
             metadata.reflect(bind=connection)
     except BaseException:

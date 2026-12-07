@@ -1,0 +1,51 @@
+{
+  "elapsed": 0.1,
+  "missing": [],
+  "expected": {
+    "hole": 10,
+    "shot": 1
+  },
+  "observed": {
+    "distance": 282.0,
+    "unit": "yd",
+    "putt": false,
+    "distance_source": "floating_target",
+    "hole_distance": 527.0,
+    "hole_distance_unit": "yd",
+    "mode": "FULL",
+    "club_range": 282.0,
+    "club_unit": "yd",
+    "shot": 1,
+    "hole": 10,
+    "par": 5,
+    "complete": false,
+    "player": true,
+    "sign": [664, 89, 60, 46],
+    "raw": {
+      "mode": ["FULL\n", "FULL\n"],
+      "club": ["9.0D 282 YDS\n"],
+      "club_range_number": [],
+      "club_range_unit": [],
+      "hole_distance": ["527 YDS\n"],
+      "right": ["PLAYER1 1ST SHOT\n"],
+      "hole": "10\n",
+      "par": "PAR 5\n",
+      "shot": ["1ST SHOT\n"]
+    },
+    "elevation_ft": -10.0,
+    "wind": {
+      "low_mph": 10,
+      "high_mph": 12,
+      "mean_mph": 11.0,
+      "screen_dx": 0.7282,
+      "screen_dy": 0.6854,
+      "heading_degrees": 133.3
+    },
+    "club_name": "9.0D",
+    "green_speed": 10.0,
+    "conditions_raw": {},
+    "distance_uncertainty": 0.0,
+    "distance_block_reason": null,
+    "target_hole_link": null
+  }
+}

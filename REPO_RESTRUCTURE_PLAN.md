@@ -27,7 +27,7 @@ Automation-Agent/
 ## Phase 1: Clarify the presentation
 
 - Replace game-first branding with an automation-framework overview.
-- Keep live WGT usage in setup and safety sections, but lead with vision, state detection, workflow orchestration, testing, recovery, and SQLite.
+- Describe live automation in setup and safety sections. Lead with vision, state detection, workflow orchestration, testing, recovery, and SQLite.
 - Include a concise architecture diagram and recruiter-focused technology list.
 
 ## Phase 2: Create package boundaries

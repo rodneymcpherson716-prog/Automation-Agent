@@ -5,10 +5,10 @@ from unittest.mock import Mock,patch
 import cv2
 import execution_engine as live
 from automation_core import meter_rect
+from fixture_support import replay_run_dir
 from vision_engine import PowerCalibration
 
 ROOT=Path(__file__).resolve().parent
-RUN=ROOT/'automation_debug/runs/20261112_015125_4dcc7340'
 RECT=dict(left=37,top=46,width=1288,height=728)
 
 class ClubHoverTests(unittest.TestCase):
@@ -16,8 +16,9 @@ class ClubHoverTests(unittest.TestCase):
     def setUpClass(cls):live.setup()
 
     def test_actual_open_club_menu_hides_swing_then_closed_frame_is_ready(self):
-        opened=cv2.imread(str(RUN/'context_00021.png'))
-        closed=cv2.imread(str(RUN/'stopped_frame.png'))
+        run=replay_run_dir('20261112_015125_4dcc7340')
+        opened=cv2.imread(str(run/'context_00021.png'))
+        closed=cv2.imread(str(run/'stopped_frame.png'))
         with patch.object(live,'CALIBRATION',ROOT/'automation_accuracy.json'),patch.object(live,'SWING_TEMPLATE',ROOT/'swing_button.png'),patch.object(live,'send') as send:
             self.assertIsNone(live.swing_button(opened,RECT))
             self.assertIsNotNone(live.swing_button(closed,RECT))

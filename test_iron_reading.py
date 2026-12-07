@@ -4,13 +4,14 @@ import unittest
 from unittest.mock import patch
 import cv2
 import execution_engine as live
+from fixture_support import load_replay_image
 
 PROJECT=Path(__file__).resolve().parent
 
 class IronReadingTests(unittest.TestCase):
     def test_actual_nine_iron_range_is_verified_during_tee_club_selection(self):
         live.setup()
-        f=cv2.imread(str(PROJECT/'automation_debug/nine_iron_fixture_20261111.png'))
+        f=load_replay_image('nine_iron_fixture_20261111.png')
         self.assertIsNotNone(f)
         h,w=f.shape[:2]
         rect=dict(left=37,top=46,width=w,height=h)
@@ -28,10 +29,8 @@ class IronReadingTests(unittest.TestCase):
 
     def test_actual_eight_iron_is_verified_before_club_selection(self):
         live.setup()
-        path=Path(__file__).with_name('iron_tee.png')
-        if not path.is_file():
-            path=PROJECT/'automation_debug/iron_tee_fixture_20261110.png'
-        f=cv2.imread(str(path))
+        local=Path(__file__).with_name('iron_tee.png')
+        f=cv2.imread(str(local)) if local.is_file() else load_replay_image('iron_tee_fixture_20261110.png')
         self.assertIsNotNone(f)
         h,w=f.shape[:2]
         with patch.object(live,'CALIBRATION',PROJECT/'automation_accuracy.json'), \
@@ -48,10 +47,8 @@ class IronReadingTests(unittest.TestCase):
 
     def test_actual_seven_iron_is_read_while_keyboard_blocks_swing(self):
         live.setup()
-        path=Path(__file__).with_name('seven_iron.png')
-        if not path.is_file():
-            path=PROJECT/'automation_debug/seven_iron_fixture_20261110.png'
-        f=cv2.imread(str(path))
+        local=Path(__file__).with_name('seven_iron.png')
+        f=cv2.imread(str(local)) if local.is_file() else load_replay_image('seven_iron_fixture_20261110.png')
         self.assertIsNotNone(f)
         h,w=f.shape[:2]
         with patch.object(live,'CALIBRATION',PROJECT/'automation_accuracy.json'), \

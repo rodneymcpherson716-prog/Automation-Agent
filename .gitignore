@@ -1,16 +1,48 @@
+# Python bytecode & caches
 __pycache__/
-*.pyc
+*.py[cod]
+*$py.class
 .pytest_cache/
-.coverage
-coverage.xml
-htmlcov/
+.ruff_cache/
+.mypy_cache/
+
+# Virtual environments
 venv/
 .venv/
-automation_debug/
-*.log
-*.sqlite
-*.sqlite3
-*.db
+env/
+
+# Coverage & build artifacts
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# Runtime, logs, debug & local databases
+/automation_debug/
 runtime_data/
 calibration/learning/
+*.log
+*.out
+*.err
+*.sqlite
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.db
+*.db-wal
+*.db-shm
+
+# Local backups, snapshots, archives & desktop screenshots
+*.bak
+*.tmp
+archive/
+legacy/
+baseline-v26/
+repair_backups/
 /rename_report.txt
+automation_all_monitors.png
+automation_monitor_*.png
+automation_screen_test.png

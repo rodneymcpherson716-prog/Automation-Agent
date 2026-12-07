@@ -20,7 +20,7 @@ def _expression(source):
     return ast.parse(source, mode='eval').body
 
 
-def normalize_runtime_ast(tree):
+def normalize_runtime_ast(tree, *, renamed_archive=False):
     """Normalize only reviewed compatibility substitutions for historical comparisons."""
     constants = {
         'CAPTION_ACTIVATION_EVENT': CAPTION_ACTIVATION_EVENT,
@@ -33,6 +33,8 @@ def normalize_runtime_ast(tree):
     expressions = {
         f'title.value.strip().lower() == {TARGET_WINDOW_TITLE.lower()!r}':
             'is_target_window(title.value)',
+        'title.value.strip().lower() == TARGET_WINDOW_TITLE.lower()':
+            'is_target_window(title.value)',
         "related_calibration_path(path, 'bunker_reference_manual.json')":
             "Path(path).parent / 'bunker_reference_manual.json'",
         'resolve_runtime_data_path(self.root, DATABASE.name)': 'self.root / DATABASE',
@@ -40,6 +42,21 @@ def normalize_runtime_ast(tree):
     compatible_imports = constants.keys() | {
         'related_calibration_path', 'resolve_calibration_path', 'resolve_runtime_data_path',
     }
+    runtime_labels = {CAPTION_ACTIVATION_EVENT, OBSERVER_THREAD_NAME, STOP_MONITOR_THREAD_NAME}
+    legacy_brand = TARGET_WINDOW_TITLE.split()[0]
+
+    def original_archive_spelling(value):
+        return (value.replace('AUTOMATION', legacy_brand)
+                     .replace('Automation', legacy_brand)
+                     .replace('automation', legacy_brand.lower()))
+
+    def canonical_name(name):
+        if renamed_archive:
+            original = original_archive_spelling(name)
+            canonical = canonical_runtime_name(original)
+            if canonical != original:
+                return canonical
+        return canonical_runtime_name(name)
 
     class BackwardComparison(ast.NodeTransformer):
         def visit(self, node):
@@ -52,20 +69,25 @@ def normalize_runtime_ast(tree):
         def visit_Constant(self, node):
             if isinstance(node.value, str):
                 node.value = diagnostic_text(node.value)
+                if renamed_archive:
+                    original = original_archive_spelling(node.value)
+                    diagnostic = diagnostic_text(original)
+                    if diagnostic != original or original in runtime_labels:
+                        node.value = diagnostic
             return node
 
         def visit_Name(self, node):
             if isinstance(node.ctx, ast.Load) and node.id in constants:
                 return ast.Constant(value=constants[node.id])
-            node.id = canonical_runtime_name(node.id)
+            node.id = canonical_name(node.id)
             return node
 
         def visit_Attribute(self, node):
-            node.attr = canonical_runtime_name(node.attr)
+            node.attr = canonical_name(node.attr)
             return self.generic_visit(node)
 
         def visit_FunctionDef(self, node):
-            node.name = canonical_runtime_name(node.name)
+            node.name = canonical_name(node.name)
             return self.generic_visit(node)
 
         def visit_ImportFrom(self, node):

@@ -1,2 +1,7 @@
 -r requirements.txt
-coverage>=7.6,<8
+pytest>=8.3.0,<9
+pytest-cov>=6.0.0,<7
+coverage>=7.6.0,<8
+ruff>=0.8.0,<1
+bandit>=1.8.0,<2
+pip-audit>=2.7.0,<3

@@ -31,6 +31,8 @@ class Repository:
             raise CreateError(f'Could not create row in {self.table.name}') from exc
 
     def update(self, identity, **values):
+        if not values:
+            raise ValueError(f'No values provided to update {self.table.name}')
         try:
             statement = self.table.update().where(self.table.c.id == identity).values(**values)
             return self.session.execute(statement.returning(self.table)).mappings().one_or_none()
@@ -60,7 +62,8 @@ class ShotRepository(Repository):
     def log_shot(self, *, distance=None, distance_unit=None, **values):
         if distance is not None:
             values['target_distance'] = distance
-            values['target_unit'] = distance_unit or ('ft' if values.get('mode') == 'PUTT' else 'yd')
+            is_putt = str(values.get('mode') or '').upper() == 'PUTT'
+            values['target_unit'] = distance_unit or ('ft' if is_putt else 'yd')
         return self.create(**values)
 
 

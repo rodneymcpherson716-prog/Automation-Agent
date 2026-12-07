@@ -1,0 +1,351 @@
+{
+  "distance": 21.9,
+  "unit": "ft",
+  "putt": true,
+  "distance_source": "floating_target",
+  "hole_distance": 22.0,
+  "hole_distance_unit": "ft",
+  "mode": "PUTT",
+  "club_range": 30.0,
+  "club_unit": "ft",
+  "shot": 4,
+  "hole": 10,
+  "par": 5,
+  "complete": false,
+  "player": true,
+  "sign": [
+    582,
+    104,
+    120,
+    92
+  ],
+  "raw": {
+    "mode": [
+      "PUTT\n",
+      "PUTT\n"
+    ],
+    "club": [],
+    "club_range_number": [],
+    "club_range_unit": [],
+    "putter_range_evidence": {
+      "value": 30.0,
+      "unit": "ft",
+      "number_reads": [
+        "30",
+        "30"
+      ],
+      "unit_reads": [
+        "FT",
+        "FT"
+      ],
+      "glyph_count": 2,
+      "glyph_bounds": [
+        "13",
+        "6",
+        "28",
+        "17"
+      ]
+    },
+    "hole_distance": [
+      "22 FI\n",
+      "22 FI\n",
+      "22 51\n",
+      "22 51\n"
+    ],
+    "right": [
+      "TIGERWOULD52 -\nWWE 89 FOR BIRDIE E BE\n",
+      "TIGERWOULD52 \u2014\nLL 89 FOR BIRDIE E [\n"
+    ],
+    "player_header": [],
+    "hole": "10.\n 10\n",
+    "par": "A AE\n PAR\n PARS\n PARS\n PAR5\n",
+    "shot": [
+      "FOR BIRDIE\n",
+      "FOR BIRDIE\n"
+    ]
+  },
+  "elevation_ft": -0.24166666666666667,
+  "wind": {
+    "low_mph": 14,
+    "high_mph": 16,
+    "mean_mph": 15.0,
+    "screen_dx": 0.8779,
+    "screen_dy": 0.4789,
+    "heading_degrees": 118.6
+  },
+  "club_name": "PUTTER",
+  "green_speed": 10.0,
+  "conditions_raw": {
+    "elevation": [
+      "2.9\n",
+      "2.9\n",
+      "2.9\n",
+      "2.9\n"
+    ],
+    "elevation_white": [
+      "2.9\n",
+      "2.90\n",
+      "2.9\n",
+      "2.90\n"
+    ],
+    "elevation_number": [
+      "2.9\n",
+      "2.9\n",
+      "2.9\n",
+      "2.9\n",
+      "2.9\n",
+      "2.9\n",
+      "2.9\n",
+      "2.9\n"
+    ],
+    "elevation_unit": [
+      "",
+      "",
+      "",
+      "",
+      "IN\n",
+      "IN\n",
+      "IN\n",
+      "IN\n"
+    ],
+    "wind": [
+      "14-16 MPH\n",
+      "14-16 MPH\n",
+      "14-16 MPH\n",
+      "14-16 MPH\n"
+    ],
+    "club_name": [
+      "",
+      ""
+    ],
+    "club_category": [
+      "-\n",
+      "-\n",
+      "A\n",
+      "\u00bb 4\n",
+      "\u00bb 4\n",
+      "A\n"
+    ],
+    "club_name_wide": [
+      "\u201cA\n",
+      "\u201cA\n",
+      "DF\n",
+      "DF\n"
+    ],
+    "green_speed": [
+      "GREEN SPEED: VERY FAST(0.0] AA\n",
+      "GREEN SPEED: VERYFASTOO.O) GAM\n"
+    ],
+    "green_speed_number": [
+      "ST (10.0)\n",
+      "ST (10.0)\n",
+      "5 (0.0)\n",
+      "5 (0.0)\n"
+    ]
+  },
+  "distance_uncertainty": 0.0,
+  "distance_block_reason": null,
+  "target_hole_link": {
+    "x": 752,
+    "y": 122,
+    "source": "visible_lock_beside_target"
+  },
+  "captured_at": 15188.0171947,
+  "game_context": {
+    "observed_at": 15188.0171947,
+    "observed_at_utc": "2026-11-18T09:01:11.201742+00:00",
+    "layout_verified": false,
+    "confidence": {
+      "lie": 0.96
+    },
+    "raw": {
+      "lie": [
+        {
+          "text": "GREEN",
+          "confidence": 96.0,
+          "words": [
+            {
+              "text": "GREEN",
+              "confidence": 96.0,
+              "rect": [
+                263,
+                23,
+                70,
+                22
+              ]
+            }
+          ],
+          "region": "lie"
+        },
+        {
+          "text": "GREEN",
+          "confidence": 96.0,
+          "words": [
+            {
+              "text": "GREEN",
+              "confidence": 96.0,
+              "rect": [
+                263,
+                23,
+                70,
+                22
+              ]
+            }
+          ],
+          "region": "lie"
+        }
+      ],
+      "watch_banner": [
+        {
+          "text": "RES RR",
+          "confidence": 20.0,
+          "words": [
+            {
+              "text": "RES",
+              "confidence": 20.0,
+              "rect": [
+                0,
+                0,
+                212,
+                44
+              ]
+            },
+            {
+              "text": "RR",
+              "confidence": 43.0,
+              "rect": [
+                256,
+                0,
+                124,
+                44
+              ]
+            }
+          ],
+          "region": "watch_banner"
+        },
+        {
+          "text": "\u2014\u2014e ls",
+          "confidence": 4.0,
+          "words": [
+            {
+              "text": "\u2014\u2014e",
+              "confidence": 4.0,
+              "rect": [
+                123,
+                32,
+                57,
+                9
+              ]
+            },
+            {
+              "text": "ls",
+              "confidence": 23.0,
+              "rect": [
+                201,
+                35,
+                104,
+                4
+              ]
+            }
+          ],
+          "region": "watch_banner"
+        }
+      ]
+    },
+    "stable_frames": 5,
+    "lie": "GREEN",
+    "solo_evidence": {
+      "user_confirmed": true,
+      "player_header_visible": true,
+      "swing_and_meter_visible": true,
+      "multiplayer_conflicts_absent": true
+    },
+    "format": "SOLO_STROKE",
+    "players": [
+      "tigerwould52"
+    ],
+    "active_player": "tigerwould52",
+    "ball_owner": "tigerwould52",
+    "turn_state": "OWN_READY",
+    "ready_controls": true,
+    "solo_session_confirmed": true,
+    "source": "solo_user_confirmed_live_hud",
+    "turn_limit": 90,
+    "turn_limit_source": "simulated solo practice clock; not a visible multiplayer timer",
+    "practice_clock": true,
+    "timer_deadline": 15213.0999785,
+    "concede_control": null,
+    "permission": {
+      "allowed": false,
+      "reasons": [
+        "turn evidence stale or absent"
+      ],
+      "format": "SOLO_STROKE",
+      "active_player": "tigerwould52",
+      "teammate": null,
+      "opponents": []
+    },
+    "concession": {
+      "eligible": false,
+      "reasons": [
+        "required concession facts lack verified OCR confidence",
+        "opponent evidence stale",
+        "WGT concession/turn layout not calibrated",
+        "format does not verify putt concessions",
+        "opposing ball owner unverified",
+        "opponent active putt/ball ownership unverified",
+        "opponent putt exceeds the configured threshold or distance is unverified",
+        "automatic concessions disabled by zero threshold",
+        "actual Concede Putt control uncalibrated or unreadable"
+      ],
+      "owner": null,
+      "feet": null,
+      "threshold_feet": 0.0,
+      "action": "wait",
+      "format": "SOLO_STROKE"
+    },
+    "policy": {
+      "concession_max_feet": 0.0
+    },
+    "observed_turn_order": [
+      {
+        "hole": 10,
+        "shot": 1,
+        "player": "tigerwould52",
+        "team": null
+      },
+      {
+        "hole": 10,
+        "shot": 2,
+        "player": "tigerwould52",
+        "team": null
+      },
+      {
+        "hole": 10,
+        "shot": 3,
+        "player": "tigerwould52",
+        "team": null
+      },
+      {
+        "hole": 10,
+        "shot": 4,
+        "player": "tigerwould52",
+        "team": null
+      }
+    ]
+  },
+  "lie": "GREEN",
+  "lie_percent": null,
+  "lie_loss_percent": null,
+  "verified_hazards": [],
+  "strategy": {
+    "target": 21.9,
+    "tee_full_power": false,
+    "aim_adjustment": false,
+    "hazards_verified": false,
+    "lie_verified": true,
+    "reasons": [
+      "hazard corridor unverified; no hazard-avoidance claim"
+    ]
+  }
+}

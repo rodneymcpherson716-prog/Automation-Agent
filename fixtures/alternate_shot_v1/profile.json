@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "format": "ALTERNATE_SHOT",
+  "reader": "wgt_team_hud_v1",
+  "roster_templates": [
+    {
+      "player": "tigerwould52",
+      "team": "GREEN",
+      "active": true,
+      "file": "fixtures/alternate_shot_v1/roster_tigerwould52_active.png",
+      "sha256": "ebc5d624cb262c43fd358675b1f270be507eff86953596c8c3b664c6a7457064"
+    },
+    {
+      "player": "clarencelogan",
+      "team": "GREEN",
+      "active": true,
+      "file": "fixtures/alternate_shot_v1/roster_clarencelogan_active.png",
+      "sha256": "18a62cae460242176530c4a33031c117255041fb3ef218047ced891cabf15d27"
+    },
+    {
+      "player": "briancolley02",
+      "team": "GOLD",
+      "active": true,
+      "file": "fixtures/alternate_shot_v1/roster_briancolley02_active.png",
+      "sha256": "d4ed3e6338b9487562f976961f3a57a49e3d877d7e145d3a630563712e6e65f1"
+    },
+    {
+      "player": "ptsun",
+      "team": "GOLD",
+      "active": true,
+      "file": "fixtures/alternate_shot_v1/roster_ptsun_active.png",
+      "sha256": "4a961ade5bc9af826a874de158027338c22b3421c8acf9ea11bef26683d46b2c"
+    },
+    {
+      "player": "tigerwould52",
+      "team": "GREEN",
+      "active": false,
+      "file": "fixtures/alternate_shot_v1/roster_tigerwould52_idle.png",
+      "sha256": "ebc5d624cb262c43fd358675b1f270be507eff86953596c8c3b664c6a7457064"
+    },
+    {
+      "player": "clarencelogan",
+      "team": "GREEN",
+      "active": false,
+      "file": "fixtures/alternate_shot_v1/roster_clarencelogan_idle.png",
+      "sha256": "18a62cae460242176530c4a33031c117255041fb3ef218047ced891cabf15d27"
+    },
+    {
+      "player": "briancolley02",
+      "team": "GOLD",
+      "active": false,
+      "file": "fixtures/alternate_shot_v1/roster_briancolley02_idle.png",
+      "sha256": "d4ed3e6338b9487562f976961f3a57a49e3d877d7e145d3a630563712e6e65f1"
+    },
+    {
+      "player": "ptsun",
+      "team": "GOLD",
+      "active": false,
+      "file": "fixtures/alternate_shot_v1/roster_ptsun_idle.png",
+      "sha256": "4a961ade5bc9af826a874de158027338c22b3421c8acf9ea11bef26683d46b2c"
+    }
+  ],
+  "shot_templates": [
+    {
+      "label": "2ND SHOT",
+      "file": "fixtures/alternate_shot_v1/shot_2nd_shot.png",
+      "sha256": "9f42075dc49803e8da898d2f82c004ff5318e3c2a7775471ad76ff1498150d03"
+    },
+    {
+      "label": "FOR BIRDIE",
+      "file": "fixtures/alternate_shot_v1/shot_for_birdie.png",
+      "sha256": "523fa702723012a287d7162185d21bbb0fff7e90d49eea930d3ea9531e25de9b"
+    },
+    {
+      "label": "FOR PAR",
+      "file": "fixtures/alternate_shot_v1/shot_for_par.png",
+      "sha256": "3508f12af69e305e45a254a2486985389be87a9e0775c10dc76d2f7a91d7939f"
+    },
+    {
+      "label": "FOR BOGEY",
+      "file": "fixtures/alternate_shot_v1/shot_for_bogey.png",
+      "sha256": "9d6c4a13740088e265218edf095645422c495f87d9e5cfd302004530305bc006"
+    }
+  ]
+}

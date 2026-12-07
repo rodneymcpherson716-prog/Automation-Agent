@@ -6,8 +6,10 @@ Distance-to-power is a baseline estimate, not an empirically fitted golf model.
 --check and --observe never send mouse input. See the controlled-test documentation for limits.
 """
 import argparse
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager, nullcontext
 from collections import deque, OrderedDict
+import contextvars
 from contextvars import ContextVar
 from copy import deepcopy
 import ctypes
@@ -16,6 +18,8 @@ from dataclasses import asdict
 import json
 import hashlib
 import math
+import os
+os.environ.setdefault('OMP_THREAD_LIMIT', '1')
 from pathlib import Path
 import re
 import sys
@@ -25,6 +29,7 @@ import traceback
 
 import cv2
 import mss
+from mss.exception import ScreenShotError
 import numpy as np
 import pytesseract
 
@@ -32,7 +37,7 @@ from automation_core import (AccuracyTracker, Distance, StrokeReference, Transit
                       allows_minimum_putt_power, complete_text, consensus, detect_meter, green_front,
                       meter_rect, parse_distance, parse_shot, plan_power,
                       state_signature, yellow_power, resolve_target_distance)
-from vision_engine import MotionEvidence, PowerCalibration, Session, read_conditions, elevation_arrow, read_stats_patch, unit_from_glyphs, visible_hole_lock, quick_putt_badge, read_putter_range, read_inch_elevation
+from vision_engine import MotionEvidence, PowerCalibration, Session, read_conditions, elevation_arrow, read_stats_patch, unit_from_glyphs, compact_badge_yard_unit, visible_hole_lock, quick_putt_badge, read_putter_range, read_inch_elevation
 from vision_engine import read_stippled_locked_putt
 from context_manager import ContextObserver, GameCoordinator, ControllerLock
 from game_state import GamePolicy
@@ -44,7 +49,28 @@ from vision_engine import read_locked_short_putt_distance
 from vision.regions import hud_crop, selected_region
 from vision.ball_spin import read_ball_spin
 from vision.putt_evidence import analyze_putt, load_profile as load_putt_profile
-from agent.shot_pipeline import ShotTiming, build_plan, execute_stroke
+from agent.shot_pipeline import ShotTiming, build_plan, completion_plan, execute_stroke, ranked_completion_plan
+from agent.round_recovery import (
+    MAX_RECOVERY_SECONDS,
+    MAX_UNRESOLVED_STATE_RETRIES,
+    RoundCapture,
+    UnresolvedObservation,
+    observation_windows,
+)
+_SRC = Path(__file__).resolve().parent / 'src'
+if _SRC.is_dir() and str(_SRC) not in sys.path:
+    sys.path.insert(0, str(_SRC))
+
+from automation_agent.control.shot_clock_overlay import ShotClockOverlay
+from automation_agent.control.win32_structs import (
+    ABSOLUTE, DOWN, F9, HARDWAREINPUT, INPUT, INPUT_UNION, KEYBDINPUT,
+    MOUSEINPUT, MOVE, TITLEBARINFO, UP, VIRTUAL, WHEEL,
+)
+from config import (
+    DISPLAY, TARGET_FULLSCREEN, TARGET_HEIGHT, TARGET_MONITOR, TARGET_RESOLUTION, TARGET_WIDTH,
+    get_display_config, get_player, is_supported_frame_size, player_display_name,
+)
+from exceptions.cleanup import cleanup_error, preserve_failure
 from runtime_compat import (
     CAPTION_ACTIVATION_EVENT, FOCUS_LOST, OBSERVER_THREAD_NAME, STOP_MONITOR_THREAD_NAME,
     diagnostic_text, expose_legacy_names, is_target_window, resolve_calibration_path,
@@ -57,10 +83,7 @@ RECORD = resolve_calibration_path(ROOT, 'last_manual_stroke.json')
 POWER_OBSERVATIONS = resolve_calibration_path(ROOT, 'power_observations.json')
 CALIBRATION = ROOT/'automation_accuracy.json'
 SWING_TEMPLATE = ROOT/'swing_button.png'
-PLAYER = 'tigerwould52'
-F9 = 0x78
-DOWN, UP, WHEEL = 0x0002, 0x0004, 0x0800
-MOVE, ABSOLUTE, VIRTUAL = 0x0001, 0x8000, 0x4000
+PLAYER = get_player()
 user32 = ctypes.WinDLL('user32', use_last_error=True) if sys.platform == 'win32' else None
 DIAGNOSTICS = None
 POWER_MODEL = None
@@ -68,14 +91,42 @@ GAME = None
 LEARNING = None  # Recommendations are logged only; never passed to control code.
 SUPPORTED_SHOT_MODES=('FULL','CHIP','PITCH','PUTT')
 OCR_CACHE=OrderedDict()
+_OCR_CACHE_LOCK=threading.Lock()
+_OCR_CAPTURE_LOCK=threading.Lock()
 OCR_TEXT_CAPTURE=ContextVar('ocr_text_capture',default=None)
+_OCR_POOL=ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4), thread_name_prefix='ocr')
+_BRANCH_POOL=ThreadPoolExecutor(max_workers=6, thread_name_prefix='hud')
+
+
+def _run_ocr_pool(fn, items):
+    items=list(items)
+    if len(items)<=1 or threading.current_thread().name.startswith('ocr'):
+        return [fn(item) for item in items]
+    futures=[]
+    for item in items:
+        ctx=contextvars.copy_context()
+        futures.append(_OCR_POOL.submit(ctx.run, fn, item))
+    return [future.result() for future in futures]
+
+
+def _run_branch_pool(funcs):
+    if len(funcs)<=1 or threading.current_thread().name.startswith(('ocr', 'hud')):
+        return [fn() for fn in funcs]
+    futures=[]
+    for fn in funcs:
+        ctx=contextvars.copy_context()
+        futures.append(_BRANCH_POOL.submit(ctx.run, fn))
+    return [future.result() for future in futures]
 
 
 def ocr_text(image,config):
     key=(image.shape,str(image.dtype),hashlib.sha256(image.tobytes()).digest(),config)
-    if key in OCR_CACHE:
-        OCR_CACHE.move_to_end(key)
-        text=OCR_CACHE[key]
+    with _OCR_CACHE_LOCK:
+        cached=OCR_CACHE.get(key)
+        if cached is not None:
+            OCR_CACHE.move_to_end(key)
+    if cached is not None:
+        text=cached
     else:
         try:
             text=pytesseract.image_to_string(image,config=config,timeout=5).upper()
@@ -85,12 +136,14 @@ def ocr_text(image,config):
             if DIAGNOSTICS:
                 DIAGNOSTICS.event('ocr_timeout',config=config)
             return ''  # Abstain; other variants/frames must still establish consensus.
-        OCR_CACHE[key]=text
-        while len(OCR_CACHE)>192:
-            OCR_CACHE.popitem(last=False)
+        with _OCR_CACHE_LOCK:
+            OCR_CACHE[key]=text
+            while len(OCR_CACHE)>192:
+                OCR_CACHE.popitem(last=False)
     texts=OCR_TEXT_CAPTURE.get()
     if texts is not None:
-        texts.append(text)
+        with _OCR_CAPTURE_LOCK:
+            texts.append(text)
     return text
 
 
@@ -176,6 +229,7 @@ class ShotObserver:
         self.evidence=MotionEvidence(before)
         self.closed=threading.Event()
         self.armed=threading.Event()
+        self.lock=threading.RLock()
         self.thread=None
         self.frames=deque(maxlen=90)
         self.early_frames=[]
@@ -196,17 +250,20 @@ class ShotObserver:
                     if not self.armed.is_set():
                         continue
                     frame=capture(sct,self.rect)
-                    self.evidence.update(frame)
-                    self.last_report=self.evidence.report()
                     sample=(time.perf_counter(),cv2.resize(frame,(644,364)))
-                    self.frames.append(sample)
-                    if len(self.early_frames)<60:
-                        self.early_frames.append(sample)
+                    with self.lock:
+                        self.evidence.update(frame)
+                        self.last_report=self.evidence.report()
+                        self.frames.append(sample)
+                        if len(self.early_frames)<60:
+                            self.early_frames.append(sample)
         except Exception as exc:
-            self.error=str(exc)
+            with self.lock:
+                self.error=str(exc)
 
     def report(self):
-        return dict(self.last_report or self.evidence.report(),capture_error=self.error)
+        with self.lock:
+            return dict(self.last_report or self.evidence.report(),capture_error=self.error)
 
     def close(self):
         self.closed.set()
@@ -218,8 +275,11 @@ class ShotObserver:
             return
         report=self.report()
         DIAGNOSTICS.state(f'shot_{shot:02d}_motion',report)
-        early_times={v[0] for v in self.early_frames}
-        frames=self.early_frames+[v for v in self.frames if v[0] not in early_times]
+        with self.lock:
+            early_snapshot=list(self.early_frames)
+            frames_snapshot=list(self.frames)
+        early_times={v[0] for v in early_snapshot}
+        frames=early_snapshot+[v for v in frames_snapshot if v[0] not in early_times]
         if frames:
             # Contact sheets provide automatic evidence without huge videos.
             chosen=np.linspace(0,len(frames)-1,min(16,len(frames)),dtype=int)
@@ -235,30 +295,8 @@ class ShotObserver:
                               cv2.vconcat([cv2.hconcat(tiles[j:j+4]) for j in range(0,len(tiles),4)]))
 
 
-class MOUSEINPUT(ctypes.Structure):
-    _fields_ = [('dx', wt.LONG), ('dy', wt.LONG), ('mouseData', wt.DWORD),
-                ('dwFlags', wt.DWORD), ('time', wt.DWORD), ('dwExtraInfo', ctypes.c_size_t)]
-
-
-class KEYBDINPUT(ctypes.Structure):
-    _fields_ = [('wVk', wt.WORD), ('wScan', wt.WORD), ('dwFlags', wt.DWORD),
-                ('time', wt.DWORD), ('dwExtraInfo', ctypes.c_size_t)]
-
-
-class HARDWAREINPUT(ctypes.Structure):
-    _fields_ = [('uMsg', wt.DWORD), ('wParamL', wt.WORD), ('wParamH', wt.WORD)]
-
-
-class INPUT_UNION(ctypes.Union):
-    _fields_ = [('mi', MOUSEINPUT), ('ki', KEYBDINPUT), ('hi', HARDWAREINPUT)]
-
-
-class INPUT(ctypes.Structure):
-    _fields_ = [('type', wt.DWORD), ('data', INPUT_UNION)]
-
-
-class TITLEBARINFO(ctypes.Structure):
-    _fields_=[('cbSize',wt.DWORD),('rcTitleBar',wt.RECT),('rgstate',wt.DWORD*6)]
+# Win32 INPUT/TITLEBARINFO structs are maintained in src/automation_agent/control/win32_structs.py
+# and re-exported above for backward compatibility.
 
 
 def setup():
@@ -321,14 +359,7 @@ def clicklock_disabled():
     original=clicklock_state()
     if DIAGNOSTICS:
         DIAGNOSTICS.event('clicklock_original',enabled=original)
-    try:
-        if original:
-            set_clicklock(False)
-            if clicklock_state():
-                raise RuntimeError('Windows ClickLock remained enabled; no bot stroke')
-            print('ClickLock temporarily disabled for bot input; restored on exit.',flush=True)
-        yield
-    finally:
+    def restore():
         if original:
             set_clicklock(True)
             if not clicklock_state():
@@ -336,6 +367,14 @@ def clicklock_disabled():
             print('Original Windows ClickLock setting restored.',flush=True)
             if DIAGNOSTICS:
                 DIAGNOSTICS.event('clicklock_restored',enabled=True)
+
+    with preserve_failure('Restore ClickLock', restore):
+        if original:
+            set_clicklock(False)
+            if clicklock_state():
+                raise RuntimeError('Windows ClickLock remained enabled; no bot stroke')
+            print('ClickLock temporarily disabled for bot input; restored on exit.',flush=True)
+        yield
 
 
 def send(flags, x=0, y=0, data=0):
@@ -392,6 +431,34 @@ def find_target_window(*, include_minimized=False):
     return found[0]
 
 
+def fullscreen_chrome_pad(width, height):
+    """Virtual windowed chrome margins (left, top, right, bottom) for borderless/fullscreen frames."""
+    return (
+        round(8 / 1272 * width),
+        round(31 / 689 * height),
+        round(8 / 1272 * width),
+        round(8 / 689 * height),
+    )
+
+
+def frame_rect(rect, frame=None):
+    """Return virtual windowed rect matching a padded fullscreen frame, or rect unchanged."""
+    pad = rect.get('chrome_pad')
+    if not pad:
+        return rect
+    pl, pt, pr, pb = pad
+    padded_w = rect['width'] + pl + pr
+    padded_h = rect['height'] + pt + pb
+    if frame is not None and frame.shape[:2] != (padded_h, padded_w):
+        return rect
+    return dict(
+        left=rect['left'] - pl,
+        top=rect['top'] - pt,
+        width=padded_w,
+        height=padded_h,
+    )
+
+
 def rect_of(hwnd):
     r = wt.RECT()
     if not user32.GetWindowRect(hwnd, ctypes.byref(r)):
@@ -399,6 +466,27 @@ def rect_of(hwnd):
     result = dict(left=r.left, top=r.top, width=r.right-r.left, height=r.bottom-r.top)
     if result['width'] < 650 or result['height'] < 440:
         raise RuntimeError('Target application window is too small for verified input')
+    # Detect borderless/exclusive fullscreen windows (no Windows title bar) so
+    # vision crops automatically stay aligned with the windowed reference layout.
+    try:
+        get_client_rect = user32.GetClientRect
+        get_client_rect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+        get_client_rect.restype = wt.BOOL
+        client_to_screen = user32.ClientToScreen
+        client_to_screen.argtypes = [wt.HWND, ctypes.POINTER(wt.POINT)]
+        client_to_screen.restype = wt.BOOL
+        cr = wt.RECT()
+        pt = wt.POINT(0, 0)
+        if (get_client_rect(hwnd, ctypes.byref(cr))
+                and client_to_screen(hwnd, ctypes.byref(pt))
+                and cr.right > 0 and cr.bottom > 0):
+            top_chrome = pt.y - r.top
+            if (top_chrome <= 4 and result['width'] >= 1200 and result['height'] >= 700
+                    and is_supported_frame_size(result['width'], result['height'])):
+                result['fullscreen'] = True
+                result['chrome_pad'] = fullscreen_chrome_pad(result['width'], result['height'])
+    except (AttributeError, OSError, ctypes.ArgumentError):
+        pass
     return result
 
 
@@ -470,12 +558,10 @@ def click_target_titlebar(hwnd):
         raise KeyboardInterrupt('F9 emergency stop')
     if user32.WindowFromPoint(wt.POINT(x,y))!=hwnd or rect_of(hwnd)!=bounds:
         raise RuntimeError('Target application title bar changed before activation. Click skipped')
-    try:
+    with preserve_failure('Release caption click', mouse_up):
         atomic_caption_click(x,y)
         if key_down(F9):
             raise KeyboardInterrupt('F9 emergency stop')
-    finally:
-        mouse_up()
     if rect_of(hwnd)!=bounds:
         raise RuntimeError('Target application window geometry changed during activation. Swing skipped')
     if DIAGNOSTICS:
@@ -504,7 +590,25 @@ def activate_target_window(hwnd):
         if user32.GetForegroundWindow()==hwnd:
             return
         time.sleep(.005)
-    click_target_titlebar(hwnd)
+    bounds = None
+    try:
+        bounds = rect_of(hwnd)
+    except Exception:
+        bounds = None
+    if isinstance(bounds, dict) and bounds.get('fullscreen') is True:
+        # Borderless/exclusive fullscreen has no Windows title bar to click.
+        # Retry Win32 activation cleanly instead of failing on GetTitleBarInfo.
+        try:
+            user32.ShowWindowAsync(hwnd, 5)  # SW_SHOW
+            bring_to_top = user32.BringWindowToTop
+            bring_to_top.argtypes = [wt.HWND]
+            bring_to_top.restype = wt.BOOL
+            bring_to_top(hwnd)
+            user32.SetForegroundWindow(hwnd)
+        except (AttributeError, OSError):
+            pass
+    else:
+        click_target_titlebar(hwnd)
     end=time.perf_counter()+2.
     while time.perf_counter()<end:
         if key_down(F9):
@@ -515,46 +619,146 @@ def activate_target_window(hwnd):
     raise RuntimeError('Windows did not give the target application focus after title bar activation. Swing skipped')
 
 
+class RoundFocusInterrupted(RuntimeError):
+    """A stroke may have started before its window lost focus."""
+
+
 class Safety:
     """F9 is latched across OCR calls; release continues even if OCR blocks."""
     def __init__(self, hwnd, rect):
+        self.attempted_strokes = set()
         self.hwnd, self.rect = hwnd, rect
         self.stopped = threading.Event()
         self.closed = threading.Event()
         self.reason = ''
+        self.stop_error_type = KeyboardInterrupt
+        self._aborting = False
         self.lock = threading.RLock()
+        self.stop_lock = threading.Lock()
         self.pressed = False
+        self.stop_release_error = None
         self.thread = None
         self.deadline = None
+        self.complete_round = False
+        self.stroke_in_progress = False
+        self.stroke_focus_lost = False
+        self.presses_sent = 0
+        self.focus_generation = 0
 
-    def abort(self, reason):
+    def check_stroke_identity(self, state, *, reserve=False):
+        hole, shot = state.get("hole"), state.get("shot")
+        if type(hole) is not int or not 1 <= hole <= 18 or type(shot) is not int or shot < 1:
+            raise RuntimeError("Unverified hole/stroke identity; no swing")
         with self.lock:
+            if (hole, shot) in self.attempted_strokes:
+                raise RuntimeError(f"Swing already attempted on hole {hole}, stroke {shot}; no repeat input")
+            if reserve:
+                self.attempted_strokes.add((hole, shot))
+
+    def release_stroke_reservation(self, state):
+        hole, shot = state.get("hole"), state.get("shot")
+        with self.lock:
+            self.attempted_strokes.discard((hole, shot))
+
+    def abort(self, reason, *, user_stop=True):
+        with self.stop_lock:
+            if self.stopped.is_set() or self._aborting:
+                return
+            self._aborting = True
             self.reason = reason
-            self.stopped.set()
-            if self.pressed:
-                mouse_up()
-                self.pressed = False
+            self.stop_error_type = KeyboardInterrupt if user_stop else RuntimeError
+        with self.lock:
+            try:
+                self.release()
+            except Exception as exc:
+                self.stop_release_error = cleanup_error('Release mouse during stop', exc)
+            finally:
+                self.stopped.set()
+
+    def _stop_error(self, error_type):
+        with self.lock:
+            error = error_type(self.reason)
+            if self.stop_release_error is not None:
+                error.add_note(self.stop_release_error)
+        return error
+
+    def _check_stop(self):
+        if self.stopped.is_set():
+            raise self._stop_error(self.stop_error_type)
+        if key_down(F9):
+            self.abort('F9 emergency stop', user_stop=True)
+        elif self.deadline is not None and time.perf_counter() >= self.deadline:
+            self.abort('Controlled live-test time limit reached', user_stop=True)
+        if self.stopped.is_set():
+            raise self._stop_error(self.stop_error_type)
+
+    def _restore_focus(self):
+        started = time.perf_counter()
+        while True:
+            self._check_stop()
+            if time.perf_counter() - started >= MAX_RECOVERY_SECONDS:
+                reason = f'Game focus could not be restored within {MAX_RECOVERY_SECONDS} seconds'
+                self.abort(reason, user_stop=False)
+                raise self._stop_error(RuntimeError)
+            try:
+                activate_target_window(self.hwnd)
+            except (RuntimeError, OSError) as exc:
+                print(f'Waiting to restore game focus: {exc}', flush=True)
+            else:
+                if user32.GetForegroundWindow() == self.hwnd and not user32.IsIconic(self.hwnd):
+                    with self.lock:
+                        self.focus_generation += 1
+                    return
+            time.sleep(.5)
+
+    def recover_vision(self, reason):
+        """Refresh the known game's focus using its verified native caption."""
+        self.check()
+        with self.lock:
+            if self.stroke_in_progress or self.pressed:
+                raise RoundFocusInterrupted('Vision lost during a stroke; observe the outcome first')
+            self.focus_generation += 1
+        print(f'{reason}. Refreshing the game window.', flush=True)
+        try:
+            click_target_titlebar(self.hwnd)
+        except (RuntimeError, OSError) as exc:
+            print(f'Waiting for a usable game title bar: {exc}', flush=True)
+        self.check()
 
     def check(self):
-        if self.deadline is not None and time.perf_counter() >= self.deadline:
-            self.abort('Controlled live-test time limit reached')
-        if key_down(F9):
-            self.abort('F9 emergency stop')
-        if self.stopped.is_set():
-            raise KeyboardInterrupt(self.reason)
+        self._check_stop()
+        with self.lock:
+            if self.stroke_in_progress and self.stroke_focus_lost:
+                raise RoundFocusInterrupted(FOCUS_LOST)
         if user32.GetForegroundWindow() != self.hwnd or user32.IsIconic(self.hwnd):
-            self.abort(FOCUS_LOST)
-            raise RuntimeError(self.reason)
+            if not self.complete_round:
+                self.abort(FOCUS_LOST, user_stop=False)
+                raise self._stop_error(RuntimeError)
+            with self.lock:
+                in_progress = self.stroke_in_progress
+                if in_progress:
+                    self.stroke_focus_lost = True
+                self.release()
+            if in_progress:
+                raise RoundFocusInterrupted(FOCUS_LOST)
+            if threading.current_thread() is self.thread:
+                return  # The monitor can release input. The controller restores focus.
+            self._restore_focus()
         if rect_of(self.hwnd) != self.rect:
-            self.abort('Target application window moved or resized')
-            raise RuntimeError(self.reason)
+            self.abort('Target application window moved or resized', user_stop=False)
+            raise self._stop_error(RuntimeError)
 
     def _watch(self):
         while not self.closed.wait(.005):
             try:
                 self.check()
+            except RoundFocusInterrupted:
+                continue
+            except KeyboardInterrupt as exc:
+                self.abort(str(exc), user_stop=True)
+                return
             except BaseException as exc:
-                self.abort(str(exc))
+                self.abort(str(exc), user_stop=False)
                 return
 
     def start(self):
@@ -564,28 +768,34 @@ class Safety:
 
     def press(self):
         with self.lock:
-            self.check()
+            focus_generation = self.focus_generation
+        # Keep potentially blocking focus restoration outside self.lock so F9 abort never deadlocks.
+        self.check()
+        with self.lock:
+            if self.stopped.is_set():
+                raise self._stop_error(self.stop_error_type)
+            if self.stroke_in_progress and self.stroke_focus_lost:
+                raise RoundFocusInterrupted(FOCUS_LOST)
+            if self.focus_generation != focus_generation:
+                raise RoundFocusInterrupted('Focus recovered before mouse-down; refresh the controls')
             if key_down(1):
                 raise RuntimeError('Left button already held before bot press; no additional mouse-down sent')
             send(DOWN)
             self.pressed = True
+            self.presses_sent += 1
 
     def release(self):
         with self.lock:
-            try:
-                mouse_up()
-            finally:
-                self.pressed = False
-        # Input accepted by Windows is not proof that its button state cleared.
-        # Observe the actual state before advancing to the accuracy phase.
-        end=time.perf_counter()+.030
-        while time.perf_counter()<end:
-            if not key_down(1):
+            if not self.pressed:
                 return
-            if self.stopped.is_set():
-                raise KeyboardInterrupt(self.reason)
-            time.sleep(.001)
-        raise RuntimeError('Left button remains held after both native release methods; downswing unverified')
+            mouse_up()
+            # Keep ownership pending until Windows reports button-up, even during a stop.
+            end = time.perf_counter() + .030
+            while key_down(1):
+                if time.perf_counter() >= end:
+                    raise RuntimeError('Left button remains held after both native release methods; downswing unverified')
+                time.sleep(.001)
+            self.pressed = False
 
     def wait(self, seconds):
         end = time.perf_counter()+seconds
@@ -597,12 +807,23 @@ class Safety:
         self.closed.set()
         if self.thread:
             self.thread.join(timeout=.5)
-        if self.pressed:
-            self.release()
+        self.release()
 
 
 def capture(sct, rect):
-    return np.asarray(sct.grab(rect))[:, :, :3].copy()
+    grab = dict(left=rect['left'], top=rect['top'], width=rect['width'], height=rect['height'])
+    pad = rect.get('chrome_pad')
+    for attempt in range(3):
+        try:
+            img = np.asarray(sct.grab(grab))[:, :, :3].copy()
+            if pad:
+                pl, pt, pr, pb = pad
+                img = cv2.copyMakeBorder(img, pt, pb, pl, pr, cv2.BORDER_CONSTANT, value=(240, 240, 240))
+            return img
+        except (ScreenShotError, OSError):
+            if attempt == 2:
+                raise
+            time.sleep(.10)
 
 
 def crop(image, bounds):
@@ -617,11 +838,8 @@ def ocr_variants(patch, modes=(6, 7), scale=4):
     gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY) if patch.ndim == 3 else patch
     big = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
     binary = cv2.threshold(big, 0, 255, cv2.THRESH_BINARY+cv2.THRESH_OTSU)[1]
-    texts = []
-    for picture in (big, binary):
-        for psm in modes:
-            texts.append(ocr_text(picture,f'--psm {psm}'))
-    return texts
+    jobs = [(picture, f'--psm {psm}') for picture in (big, binary) for psm in modes]
+    return _run_ocr_pool(lambda job: ocr_text(job[0], job[1]), jobs)
 
 
 def read_hole_glyphs(frame,candidates=()):
@@ -757,6 +975,19 @@ def find_distance_sign(frame, region=None):
     return None
 
 
+def distance_glyph_count(patch):
+    if patch is None or not patch.size:
+        return 0
+    hsv=cv2.cvtColor(patch,cv2.COLOR_BGR2HSV)
+    maximum=0
+    for level in (105,150,200):
+        mask=cv2.inRange(hsv,(0,0,level),(179,55,255))
+        _,_,stats,_=cv2.connectedComponentsWithStats(mask)
+        glyphs=[s for s in stats[1:] if s[3]>.5*patch.shape[0] and s[4]>=8]
+        maximum=max(maximum,len(glyphs))
+    return maximum
+
+
 def read_segmented_distance(patch):
     """Require matching digit OCR across separate white-text thresholds.
 
@@ -766,7 +997,8 @@ def read_segmented_distance(patch):
     if patch is None or not patch.size:
         return None
     hsv=cv2.cvtColor(patch,cv2.COLOR_BGR2HSV)
-    values=[]
+    candidates=[]
+    max_glyph_count=distance_glyph_count(patch)
     for level in (105,150,200):
         mask=cv2.inRange(hsv,(0,0,level),(179,55,255))
         _,_,stats,_=cv2.connectedComponentsWithStats(mask)
@@ -786,8 +1018,9 @@ def read_segmented_distance(patch):
                 break
             digits.append(digit)
         if len(digits)==len(glyphs):
-            values.append(float(''.join(digits)))
-    return consensus(values)
+            candidates.append((float(''.join(digits)),len(digits)))
+    return consensus([value for value,digit_count in candidates
+                      if digit_count>=max_glyph_count])
 
 
 def read_sign_distance(frame, sign):
@@ -833,6 +1066,11 @@ def read_sign_distance(frame, sign):
             unit='yd' if glyph=='YDS' else 'ft'
             glyph_unit_used=True
     if unit is None:
+        glyph=compact_badge_yard_unit(frame[y:y+h,x:x+w],w)
+        if glyph=='YDS':
+            unit='yd'
+            glyph_unit_used=True
+    if unit is None:
         return None
     # The number crop excludes the tiny unit. Unlike V48, its digits cannot
     # absorb an S as 5/0. The independently read unit remains mandatory.
@@ -843,24 +1081,37 @@ def read_sign_distance(frame, sign):
     white = cv2.resize(white,None,fx=6,fy=6,interpolation=cv2.INTER_NEAREST)
     adaptive=cv2.adaptiveThreshold(big,255,cv2.ADAPTIVE_THRESH_GAUSSIAN_C,cv2.THRESH_BINARY,51,-3)
     number_pattern=r'(?:0|[1-9]\d{0,2})(?:\.\d{1,2})?'
+    wide=frame[y+int(.06*w):y+int(.40*w),x+int(.12*w):x+int(.79*w)]
+    neutral=cv2.inRange(cv2.cvtColor(wide,cv2.COLOR_BGR2HSV),(0,0,105),(179,55,255))
+    neutral_big=cv2.resize(neutral,None,fx=6,fy=6,interpolation=cv2.INTER_CUBIC)
+    neutral_bin=cv2.threshold(neutral_big,0,255,cv2.THRESH_BINARY+cv2.THRESH_OTSU)[1]
+    primary_jobs=[(picture,f'--psm {psm} -c tessedit_char_whitelist=0123456789.')
+                  for picture in (big,binary) for psm in (6,7)]
+    neutral_jobs=[(picture,f'--psm {psm}') for picture in (neutral_big,neutral_bin) for psm in (6,7,13)]
+    batch_texts=_run_ocr_pool(lambda job: ocr_text(job[0], job[1]), primary_jobs+neutral_jobs)
     values = []
-    for picture in (big,binary,white,adaptive):
-        for psm in (6,7):
-            text = ocr_text(picture,f'--psm {psm} -c tessedit_char_whitelist=0123456789.').strip()
-            if re.fullmatch(number_pattern,text):
-                values.append(float(text))
+    for raw_text in batch_texts[:len(primary_jobs)]:
+        text = raw_text.strip()
+        if re.fullmatch(number_pattern,text):
+            values.append(float(text))
     # Brightness thresholding can erase faded trailing digits (200 -> 2).
     # Isolate neutral-coloured text from the teal background and include the
     # complete final large glyph, while keeping the small unit in its own crop.
-    wide=frame[y+int(.06*w):y+int(.40*w),x+int(.12*w):x+int(.79*w)]
-    neutral=cv2.inRange(cv2.cvtColor(wide,cv2.COLOR_BGR2HSV),(0,0,105),(179,55,255))
     neutral_votes=[]
-    for text in ocr_variants(neutral,modes=(6,7,13),scale=6):
-        text=text.strip('():|[] .\n\t')
+    for text in batch_texts[len(primary_jobs):]:
+        text=text.strip('():|[] .,\n\t')
         if re.fullmatch(r'\d{1,3}(?:\.\d{1,2})?',text):
             neutral_votes.append(float(text) if re.fullmatch(number_pattern,text) else text)
     neutral_value=consensus(neutral_votes,minimum=3)
     value = consensus(values)
+    if (neutral_value is None and value is None) or isinstance(neutral_value, str):
+        extra_jobs=[(picture,f'--psm {psm} -c tessedit_char_whitelist=0123456789.')
+                    for picture in (white,adaptive) for psm in (6,7)]
+        for raw_text in _run_ocr_pool(lambda job: ocr_text(job[0], job[1]), extra_jobs):
+            text = raw_text.strip()
+            if re.fullmatch(number_pattern,text):
+                values.append(float(text))
+        value = consensus(values)
     if isinstance(neutral_value,str):
         # A leading zero can be a misread first glyph (56 -> 06).
         # Recover the digits individually and require whole-row support.
@@ -886,6 +1137,17 @@ def read_sign_distance(frame, sign):
         segmented=read_segmented_distance(numeric)
         if segmented in (11,111):
             value=segmented
+    if value is not None and unit=='yd':
+        digit_count=len(str(int(value))) if float(value).is_integer() else len(str(value).replace('.',''))
+        if distance_glyph_count(numeric)>digit_count:
+            # Binary/adaptive thresholds can drop narrow leading 1s (e.g. 113 -> 3).
+            # Recover all visible glyphs when segmented OCR agrees with whole-row OCR,
+            # and never accept a truncated yardage with fewer digits than visible glyphs.
+            segmented=read_segmented_distance(numeric)
+            if segmented is not None and segmented in values:
+                value=segmented
+            else:
+                return None
     return parse_distance(f'{value} {unit.upper()}') if value is not None else None
 
 
@@ -971,7 +1233,7 @@ def read_stroke_glyphs(frame,texts):
         # One intact full label can supply the digit count only. The number
         # itself still needs the independent pixel/glyph votes below.
         count=len(str(next(iter(literal_numbers))))
-    patch=crop(frame,(.895,.083,.934,.104))
+    patch=crop(frame,(.882,.083,.934,.104))
     gray=cv2.cvtColor(patch,cv2.COLOR_BGR2GRAY)
     votes=[]
     eight_votes=[]
@@ -991,14 +1253,20 @@ def read_stroke_glyphs(frame,texts):
             contours,hierarchy=cv2.findContours(glyph,cv2.RETR_CCOMP,cv2.CHAIN_APPROX_SIMPLE)
             holes=[] if hierarchy is None else [cv2.boundingRect(c) for c,h in zip(contours,hierarchy[0]) if h[3]>=0]
             centers=[b[1]+b[3]/2 for b in holes]
-            # An 8 has separate upper and lower enclosed counters. Require
-            # both visible topology and numeric OCR at multiple thresholds.
+            # An 8 has upper and lower enclosed counters; a 9 has a single upper
+            # counter. Require both visible topology and inverted grayscale OCR
+            # at multiple thresholds.
+            expected_digit=None
             if len(centers)==2 and min(centers)<.45*glyph.shape[0] and max(centers)>.55*glyph.shape[0]:
+                expected_digit='8'
+            elif len(centers)==1 and centers[0]<.45*glyph.shape[0]:
+                expected_digit='9'
+            if expected_digit is not None:
                 numeral=255-gray[y:bottom,x:right]
                 numeral=cv2.copyMakeBorder(numeral,3,3,3,3,cv2.BORDER_CONSTANT,value=255)
                 numeral=cv2.resize(numeral,None,fx=12,fy=12,interpolation=cv2.INTER_CUBIC)
-                if ocr_text(numeral,'--psm 13 -c tessedit_char_whitelist=0123456789').strip()=='8':
-                    eight_votes.append(8)
+                if ocr_text(numeral,'--psm 13 -c tessedit_char_whitelist=0123456789').strip()==expected_digit:
+                    eight_votes.append(int(expected_digit))
         numeric=cv2.copyMakeBorder(mask[y:bottom,x:right],4,4,4,4,cv2.BORDER_CONSTANT,value=0)
         numeric=cv2.resize(numeric,None,fx=10,fy=10,interpolation=cv2.INTER_CUBIC)
         for psm in (7,10,13):
@@ -1010,9 +1278,10 @@ def read_stroke_glyphs(frame,texts):
 
 
 def read_player_header(frame):
+    player_id=get_player()
     texts=ocr_variants(crop(frame,(.830,.060,.900,.083)),modes=(6,7,13),scale=8)
-    votes=[PLAYER if PLAYER in re.sub('[^a-z0-9]','',t.lower()) else None for t in texts]
-    return consensus(votes)==PLAYER,texts
+    votes=[player_id if player_id in re.sub('[^a-z0-9]','',t.lower()) else None for t in texts]
+    return consensus(votes)==player_id,texts
 
 
 def shot_state(frame, conditions=True, target_source=None):
@@ -1022,141 +1291,234 @@ def shot_state(frame, conditions=True, target_source=None):
     timestamp=time.time() if report else None
     if report:
         report.shot_stage('observation_started',timestamp=timestamp,observation_source='live_ui')
-    region = selected_region('distance', frame)
-    sign = (find_distance_sign(frame, region) if region else None) or find_distance_sign(frame)
+    # Normalize high-resolution (e.g. 1920x1080) captures to the calibrated
+    # 1288x728 OCR scale so pixel-level thresholds and crop upscaling stay fast
+    # and accurate; native sign coordinates are restored before returning.
+    native_h, native_w = frame.shape[:2]
+    scaled_ocr = native_w > 1400
+    ocr_pad = (0, 0, 0, 0)
+    work = frame
+    if scaled_ocr:
+        # Maximized 1080p windowed frames have a fixed 31px Windows titlebar
+        # (2.87% of height vs 4.26% at 728p) and 0px side/bottom chrome. Pad
+        # the OCR copy only so all fractional HUD crops stay pixel-aligned
+        # without shifting native multiplayer HUD / swing_button / meter rects.
+        if (native_w == 1920 and native_h == 1080
+                and float(frame[4:24, native_w // 4:native_w * 3 // 4].std(axis=(0, 1)).max()) < 8.0):
+            ocr_pad = (10, 16, 10, 12)
+            work = cv2.copyMakeBorder(frame, 16, 12, 10, 10, cv2.BORDER_CONSTANT, value=(240, 240, 240))
+        work_h, work_w = work.shape[:2]
+        ocr_frame = cv2.resize(work, (1288, 728), interpolation=cv2.INTER_AREA)
+    else:
+        work_h, work_w = native_h, native_w
+        ocr_frame = frame
+    region = selected_region('distance', ocr_frame)
+    sign = (find_distance_sign(ocr_frame, region) if region else None) or find_distance_sign(ocr_frame)
     yards_text=[]
     elevation_text=[]
-    top = ' '.join(ocr_variants(crop(frame, (.055,.103,.090,.145)), modes=(7,)))
-    par_patch = crop(frame, (.087,.126,.109,.145))
-    par_gray = cv2.cvtColor(par_patch,cv2.COLOR_BGR2GRAY)
-    par_large = cv2.resize(par_gray,None,fx=8,fy=8,interpolation=cv2.INTER_CUBIC)
-    # PAR is low-contrast grey on white, unlike the darker hole number beside
-    # it. A joint Otsu threshold erased these tiny letters in both saved HUDs.
-    par_texts = [ocr_text(cv2.threshold(par_large,level,255,cv2.THRESH_BINARY)[1],
-                 '--psm 7') for level in (185,210,220,230,240)]
-    par_text = ' '.join(par_texts)
-    hole_values = [int(m[1]) for m in re.finditer(r'\b(\d{1,2})\b', top) if 1 <= int(m[1]) <= 18]
-    hole = consensus(hole_values)
-    if hole is None:
-        hole=read_hole_glyphs(frame,hole_values)
-    par = consensus([int(m[1]) if (m:=re.search(r'PAR\s*([3-6])',re.sub(r'\bPAR\s*S\b','PAR5',t)))
-                     else None for t in par_texts])
-    lower = ocr_variants(crop(frame, (.012,.940,.056,.989)), modes=(7,))
-    modes = []
-    for t in lower:
-        if re.search(r'\bPUTT(?:ER)?\b', t):
-            modes.append('PUTT')
-        elif re.search(r'\bFULL\b', t):
-            modes.append('FULL')
-        elif (match:=re.search(r'\b(PITCH|CHIP|PUNCH|FLOP)\b',t)):
-            modes.append(match[1])
-    mode = consensus(modes)
-    putter=read_putter_range(frame,ocr_text) if mode=='PUTT' else None
-    # Current club's range always has its own explicit unit, including putters.
-    club_texts = [] if mode=='PUTT' else ocr_variants(hud_crop(frame,'club',(.111,.936,.172,.991),crop), modes=(6,7), scale=5)
-    # Keep the club-name column out of the range. OCR line ordering can put
-    # 'IRONS' between 187 and YDS, so read this vertical column on its own.
-    range_texts = [] if mode=='PUTT' else ocr_variants(hud_crop(frame,'club',(.140,.938,.171,.991),crop), modes=(6,), scale=6)
-    range_texts = [re.sub(r'(?:YOS|VOS|YD5)\b','YDS',t) for t in range_texts]
-    club = Distance(putter['value'],'ft') if putter else consensus([parse_distance(t) for t in range_texts])
-    number_texts=[];unit_texts=[]
-    if club is None and mode!='PUTT':
-        club = consensus([parse_distance(t) for t in club_texts])
-    if club is None and mode!='PUTT':
-        # WEDGES/WOODS can be placed between the value and YDS by OCR line
-        # ordering. Read the two printed rows independently, with explicit units.
-        number_texts=ocr_variants(crop(frame,(.122 if mode=='PUTT' else .137,.938,.172,.966)),modes=(7,),scale=7)
-        # Putter arrows flank the printed FT column; excluding them prevents
-        # the arrow glyphs being read as A/T and defeating unit agreement.
-        unit_patch=crop(frame,(.125,.966,.149,.989) if mode=='PUTT' else (.145,.966,.172,.989))
-        unit_texts=ocr_variants(unit_patch,modes=(6,7,13),scale=7)
-        unit_texts+=ocr_variants(cv2.inRange(unit_patch,(100,100,100),(255,255,255)),modes=(6,7),scale=7)
-        numbers=[];units=[]
-        for t in number_texts:
-            clean=re.sub('[^0-9.]','',t)
-            if re.fullmatch(r'\d{1,3}(?:\.\d+)?',clean) and 1<=float(clean)<=400:
-                numbers.append(float(clean))
-        for t in unit_texts:
-            clean=re.sub('[^A-Z]','',t)
-            if clean in ('YDS','YD','YOS'):
-                units.append('yd')
-            elif clean=='FT':
-                units.append('ft')
-        number,unit=consensus(numbers),consensus(units)
-        if number is None and numbers:
-            # The 115-yard label can read 115/HS without padding. Preserve
-            # its antialiased strokes: thresholding this tiny row drops a 1.
-            # Require two padded reads to agree with the original numeral.
-            patch=crop(frame,(.122 if mode=='PUTT' else .137,.938,.172,.966))
-            gray=cv2.cvtColor(patch,cv2.COLOR_BGR2GRAY)
-            large=cv2.resize(255-gray,None,fx=10,fy=10,interpolation=cv2.INTER_CUBIC)
-            large=cv2.copyMakeBorder(large,40,40,40,40,cv2.BORDER_CONSTANT,value=255)
-            padded=[ocr_text(large,f'--psm {psm} -c tessedit_char_whitelist=0123456789.').strip()
-                    for psm in (6,7)]
-            number_texts.extend(padded)
-            candidate=consensus([float(t) if re.fullmatch(r'\d{1,3}(?:\.\d+)?',t) else None
-                                 for t in padded])
-            if candidate is not None and all(n==candidate for n in numbers):
-                number=candidate
-        if number is not None and unit:
-            club=Distance(number,unit)
-    if club is not None and club.unit == 'yd' and 10 <= club.value < 100 and club.value == int(club.value):
-        # The narrow range crop can drop the leading digit. Only revisit it
-        # when the wider club crop actually shows a possible full number.
-        suffix = str(int(club.value))
-        longer = {int(value) for text in club_texts for value in re.findall(r'\b[1-3]\d{2}\b', text)
-                  if value.endswith(suffix)}
-        if longer:
-            number = read_segmented_distance(crop(frame,(.137,.938,.172,.966)))
-            club = Distance(number,'yd') if number in longer or number == club.value else None
-    hole_distances=ocr_variants(crop(frame,(.135,.058,.178,.095)),modes=(6,7),scale=5)
-    hole_distance=consensus([parse_distance(re.sub(r'(?:YOS|VOS|YD5|Y0S)\b','YDS',t)) for t in hole_distances])
-    if hole_distance is None:
-        if report:
-            hole_distance,extra_text=capture_ocr_text(read_hole_hud_distance,frame)
-            hole_distances.extend(extra_text)
+
+    def _read_hole_par():
+        top_txt = ' '.join(ocr_variants(crop(ocr_frame, (.055,.103,.090,.145)), modes=(7,)))
+        par_patch = crop(ocr_frame, (.087,.126,.109,.145))
+        par_gray = cv2.cvtColor(par_patch,cv2.COLOR_BGR2GRAY)
+        par_large = cv2.resize(par_gray,None,fx=8,fy=8,interpolation=cv2.INTER_CUBIC)
+        # PAR is low-contrast grey on white, unlike the darker hole number beside
+        # it. A joint Otsu threshold erased these tiny letters in both saved HUDs.
+        def _parse_par_list(texts):
+            return consensus([int(m[1]) if (m:=re.search(r'PAR\s*([3-6])',re.sub(r'\bPAR\s*S\b','PAR5',t)))
+                              else None for t in texts])
+        p_texts = _run_ocr_pool(
+            lambda level: ocr_text(cv2.threshold(par_large,level,255,cv2.THRESH_BINARY)[1], '--psm 7'),
+            (210, 230),
+        )
+        p_val = _parse_par_list(p_texts)
+        if p_val is None:
+            p_texts.extend(_run_ocr_pool(
+                lambda level: ocr_text(cv2.threshold(par_large,level,255,cv2.THRESH_BINARY)[1], '--psm 7'),
+                (185, 220, 240),
+            ))
+            p_val = _parse_par_list(p_texts)
+        p_text = ' '.join(p_texts)
+        h_vals = [int(m[1]) for m in re.finditer(r'\b(\d{1,2})\b', top_txt) if 1 <= int(m[1]) <= 18]
+        h_val = consensus(h_vals)
+        if h_val is None:
+            h_val = read_hole_glyphs(ocr_frame, h_vals)
+        return top_txt, p_text, h_val, p_val
+
+    def _read_mode_and_club():
+        low = ocr_variants(crop(ocr_frame, (.012,.940,.056,.989)), modes=(7,))
+        ms = []
+        for t in low:
+            if re.search(r'\bPUTT(?:ER)?\b', t):
+                ms.append('PUTT')
+            elif re.search(r'\bFULL\b', t):
+                ms.append('FULL')
+            elif (match:=re.search(r'\b(PITCH|CHIP|PUNCH|FLOP)\b',t)):
+                ms.append(match[1])
+        m_val = consensus(ms)
+        if m_val == 'PUTT':
+            put_src = (cv2.copyMakeBorder(frame, 16, 4, 10, 10, cv2.BORDER_CONSTANT, value=(240, 240, 240))
+                       if ocr_pad == (10, 16, 10, 12) else work)
+            put = read_putter_range(put_src, ocr_text) or (read_putter_range(ocr_frame, ocr_text) if scaled_ocr else None)
         else:
-            hole_distance=read_hole_hud_distance(frame)
-    lock=visible_hole_lock(frame,sign) if mode in ('PUTT','CHIP','PITCH') else None
+            put = None
+        # Current club's range always has its own explicit unit, including putters.
+        c_texts = [] if m_val=='PUTT' else ocr_variants(hud_crop(ocr_frame,'club',(.111,.936,.172,.991),crop), modes=(6,7), scale=5)
+        # Keep the club-name column out of the range. OCR line ordering can put
+        # 'IRONS' between 187 and YDS, so read this vertical column on its own.
+        r_texts = [] if m_val=='PUTT' else ocr_variants(hud_crop(ocr_frame,'club',(.140,.938,.171,.991),crop), modes=(6,), scale=6)
+        r_texts = [re.sub(r'(?:YOS|VOS|YD5)\b','YDS',t) for t in r_texts]
+        cl = Distance(put['value'],'ft') if put else consensus([parse_distance(t) for t in r_texts])
+        n_texts=[];u_texts=[]
+        if cl is None and m_val!='PUTT':
+            cl = consensus([parse_distance(t) for t in c_texts])
+        if cl is None and m_val!='PUTT':
+            # WEDGES/WOODS can be placed between the value and YDS by OCR line
+            # ordering. Read the two printed rows independently, with explicit units.
+            n_texts=ocr_variants(crop(ocr_frame,(.122 if m_val=='PUTT' else .137,.938,.172,.966)),modes=(7,),scale=7)
+            # Putter arrows flank the printed FT column; excluding them prevents
+            # the arrow glyphs being read as A/T and defeating unit agreement.
+            unit_patch=crop(ocr_frame,(.125,.966,.149,.989) if m_val=='PUTT' else (.145,.966,.172,.989))
+            u_texts=ocr_variants(unit_patch,modes=(6,7,13),scale=7)
+            u_texts+=ocr_variants(cv2.inRange(unit_patch,(100,100,100),(255,255,255)),modes=(6,7),scale=7)
+            numbers=[];units=[]
+            for t in n_texts:
+                clean=re.sub('[^0-9.]','',t)
+                if re.fullmatch(r'\d{1,3}(?:\.\d+)?',clean) and 1<=float(clean)<=400:
+                    numbers.append(float(clean))
+            for t in u_texts:
+                clean=re.sub('[^A-Z]','',t)
+                if clean in ('YDS','YD','YOS'):
+                    units.append('yd')
+                elif clean=='FT':
+                    units.append('ft')
+            number,unit=consensus(numbers),consensus(units)
+            if number is None and numbers:
+                # The 115-yard label can read 115/HS without padding. Preserve
+                # its antialiased strokes: thresholding this tiny row drops a 1.
+                # Require two padded reads to agree with the original numeral.
+                patch=crop(ocr_frame,(.122 if m_val=='PUTT' else .137,.938,.172,.966))
+                gray=cv2.cvtColor(patch,cv2.COLOR_BGR2GRAY)
+                large=cv2.resize(255-gray,None,fx=10,fy=10,interpolation=cv2.INTER_CUBIC)
+                large=cv2.copyMakeBorder(large,40,40,40,40,cv2.BORDER_CONSTANT,value=255)
+                padded=_run_ocr_pool(lambda psm: ocr_text(large,f'--psm {psm} -c tessedit_char_whitelist=0123456789.').strip(), (6,7))
+                n_texts.extend(padded)
+                candidate=consensus([float(t) if re.fullmatch(r'\d{1,3}(?:\.\d+)?',t) else None
+                                     for t in padded])
+                if candidate is not None and all(n==candidate for n in numbers):
+                    number=candidate
+            if number is not None and unit:
+                cl=Distance(number,unit)
+        if cl is not None and cl.unit == 'yd' and 10 <= cl.value < 100 and cl.value == int(cl.value):
+            # The narrow range crop can drop the leading digit. Only revisit it
+            # when the wider club crop actually shows a possible full number.
+            suffix = str(int(cl.value))
+            longer = {int(value) for text in c_texts for value in re.findall(r'\b[1-3]\d{2}\b', text)
+                      if value.endswith(suffix)}
+            if longer:
+                number = read_segmented_distance(crop(ocr_frame,(.137,.938,.172,.966)))
+                cl = Distance(number,'yd') if number in longer or number == cl.value else None
+        return low, m_val, put, c_texts, cl, n_texts, u_texts
+
+    def _read_hole_dist():
+        h_dists=ocr_variants(crop(ocr_frame,(.135,.058,.178,.095)),modes=(6,7),scale=5)
+        h_dist=consensus([parse_distance(re.sub(r'(?:YOS|VOS|YD5|Y0S)\b','YDS',t)) for t in h_dists])
+        if h_dist is None:
+            if report:
+                h_dist,extra_text=capture_ocr_text(read_hole_hud_distance,ocr_frame)
+                h_dists.extend(extra_text)
+            else:
+                h_dist=read_hole_hud_distance(ocr_frame)
+        return h_dists, h_dist
+
+    def _read_hud_branch():
+        return GAME.observer.read_hud(frame) if GAME is not None else None
+
+    (top, par_text, hole, par), (lower, mode, putter, club_texts, club, number_texts, unit_texts), (hole_distances, hole_distance), hud = _run_branch_pool([
+        _read_hole_par,
+        _read_mode_and_club,
+        _read_hole_dist,
+        _read_hud_branch,
+    ])
+
+    lock=visible_hole_lock(ocr_frame,sign) if mode in ('PUTT','CHIP','PITCH') else None
     locked_putt=(mode=='PUTT' and lock and hole_distance and hole_distance.unit=='ft')
     short_locked=(locked_putt and 1<=hole_distance.value<=5 and target_source!='verified_hole_hud')
-    short_distance=(read_locked_short_putt_distance(frame,sign,hole_distance.value,ocr_text)
-                    if short_locked else None)
-    badge=None
-    if short_distance is not None:
-        distance=Distance(short_distance,'ft')
-    else:
-        badge=quick_putt_badge(frame,sign,ocr_text,elevation_text=elevation_text if report else None)
+    badge=(read_stippled_locked_putt(ocr_frame,sign,hole_distance.value,ocr_text)
+           if short_locked else None)
+    short_distance=(read_locked_short_putt_distance(ocr_frame,sign,hole_distance.value,ocr_text)
+                    if short_locked and badge is None else None)
+    if badge is None and short_distance is None:
+        badge=quick_putt_badge(ocr_frame,sign,ocr_text,elevation_text=elevation_text if report else None)
         if badge is not None and locked_putt and abs(badge['distance']-hole_distance.value)>.5:
             badge=None
         if badge is None and locked_putt:
-            badge=read_stippled_locked_putt(frame,sign,hole_distance.value,ocr_text)
-        if badge:
-            distance=Distance(badge['distance'],'ft')
-        elif report:
-            distance,yards_text=capture_ocr_text(read_sign_distance,frame,sign)
+            badge=read_stippled_locked_putt(ocr_frame,sign,hole_distance.value,ocr_text)
+
+    def _read_target_dist():
+        if badge is not None:
+            return Distance(badge['distance'],'ft'), []
+        if short_distance is not None:
+            return Distance(short_distance,'ft'), []
+        if report:
+            d, yt = capture_ocr_text(read_sign_distance, ocr_frame, sign)
         else:
-            distance=read_sign_distance(frame,sign)
-        if locked_putt and distance and (distance.unit!='ft' or abs(distance.value-hole_distance.value)>.5):
-            distance=None
-    hud=GAME.observer.read_hud(frame) if GAME is not None else None
-    right_texts = ocr_variants(crop(frame, (.830,.058,.984,.104)), modes=(6,)) if hud is None else []
-    shot_texts = ocr_variants(crop(frame, (.898,.082,.934,.105)), modes=(7,), scale=6) if hud is None else []
-    shots = [parse_shot(re.sub(r'\bIST\s*SHOT','1ST SHOT',t), par) for t in right_texts+shot_texts]
-    shot=consensus(shots)
-    if shot is None and hud is None:
-        shot=read_stroke_glyphs(frame,shot_texts)
-    right = ' '.join(right_texts)
-    player = PLAYER in re.sub(r'[^a-z0-9]', '', right.lower())
-    player_header=[]
-    if not player and hud is None:
-        player,player_header=read_player_header(frame)
+            d, yt = read_sign_distance(ocr_frame, sign), []
+        if locked_putt and d and (d.unit!='ft' or abs(d.value-hole_distance.value)>.5):
+            d = None
+        return d, yt
+
+    def _read_right_and_player():
+        r_texts = ocr_variants(crop(ocr_frame, (.830,.058,.984,.104)), modes=(6,)) if hud is None else []
+        s_texts = ocr_variants(crop(ocr_frame, (.882,.082,.934,.105)), modes=(7,), scale=6) if hud is None else []
+        ss = [parse_shot(re.sub(r'\bIST\s*SHOT','1ST SHOT',t), par) for t in r_texts+s_texts]
+        sh=consensus(ss)
+        if sh is None and hud is None:
+            # Two-digit scores (+10, -10, etc.) shift the shot label left so x=0.934
+            # overlaps the score sign. Retry with the right edge trimmed clear of it.
+            trimmed_box = crop(ocr_frame, (.882,.082,.922,.105))
+            trimmed_texts = (ocr_variants(trimmed_box, modes=(7,), scale=6)
+                             + ocr_variants(trimmed_box, modes=(7,), scale=8))
+            s_texts = s_texts + trimmed_texts
+            ss = [parse_shot(re.sub(r'\bIST\s*SHOT','1ST SHOT',t), par) for t in r_texts+s_texts]
+            sh = consensus(ss)
+        if sh is None and hud is None:
+            sh=read_stroke_glyphs(ocr_frame,s_texts)
+        pid = get_player()
+        r_joined = ' '.join(r_texts)
+        pl = pid in re.sub(r'[^a-z0-9]', '', r_joined.lower())
+        p_header=[]
+        if not pl and hud is None:
+            pl,p_header=read_player_header(ocr_frame)
+        return r_texts, s_texts, sh, pl, p_header
+
+    def _read_conds():
+        if not conditions:
+            return None
+        return read_conditions(ocr_frame,sign,ocr_variants,crop,verified_badge=badge,
+                               numeric_reader=read_segmented_distance,glyph_ocr=ocr_text,
+                               need_green_speed=(mode in (None, 'PUTT')))
+
+    (distance, sign_yards_text), (right_texts, shot_texts, shot, player, player_header), cond_data = _run_branch_pool([
+        _read_target_dist,
+        _read_right_and_player,
+        _read_conds,
+    ])
+    yards_text.extend(sign_yards_text)
+    player_id = get_player()
     # The multiplayer highlighted row moves vertically and remains highlighted
     # during flight. Never use the fixed solo account-header crop in this HUD.
     if hud is not None:
         player=bool(hud.get('valid') and hud.get('turn_state')=='OWN_READY'
-                    and hud.get('active_player')==PLAYER)
+                    and hud.get('active_player')==player_id)
         shot=parse_shot(hud.get('shot_label') or '',par) if hud.get('valid') else None
+    native_sign = sign
+    if scaled_ocr and sign is not None:
+        sx, sy, sw, sh = sign
+        oh, ow = ocr_frame.shape[:2]
+        pl, pt, _, _ = ocr_pad
+        native_sign = (max(0, round(sx*work_w/ow) - pl), max(0, round(sy*work_h/oh) - pt),
+                       round(sw*work_w/ow), round(sh*work_h/oh))
     state = dict(distance=distance.value if distance else None,
                 unit=distance.unit if distance else None, putt=(mode=='PUTT') if mode else None,
                 distance_source='floating_target',
@@ -1164,14 +1526,13 @@ def shot_state(frame, conditions=True, target_source=None):
                 hole_distance_unit=hole_distance.unit if hole_distance else None,
                 mode=mode, club_range=club.value if club else None,
                 club_unit=club.unit if club else None, shot=shot,
-                hole=hole, par=par, complete=False, player=player, sign=sign,
+                hole=hole, par=par, complete=False, player=player, sign=native_sign,
                 raw=dict(mode=lower, club=club_texts,club_range_number=number_texts,club_range_unit=unit_texts,
                          putter_range_evidence=putter,
                          hole_distance=hole_distances,right=right_texts,player_header=player_header,hole=top,par=par_text,shot=shot_texts))
-    if conditions:
-        state.update(read_conditions(frame,sign,ocr_variants,crop,verified_badge=badge,
-                                     numeric_reader=read_segmented_distance,glyph_ocr=ocr_text))
-        state['spin_indicator'] = read_ball_spin(frame)
+    if conditions and cond_data is not None:
+        state.update(cond_data)
+        state['spin_indicator'] = read_ball_spin(ocr_frame)
         if mode=='PUTT':
             state['club_name']='PUTTER'
     if hud is not None:
@@ -1198,6 +1559,21 @@ def shot_state(frame, conditions=True, target_source=None):
     return state
 
 
+_TEMPLATE_CACHE = {}
+_ACCURACY_CACHE = {}
+
+
+def _cached_swing_template(path):
+    if not path.is_file():
+        return None
+    stat = path.stat()
+    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    if key not in _TEMPLATE_CACHE:
+        _TEMPLATE_CACHE.clear()
+        _TEMPLATE_CACHE[key] = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+    return _TEMPLATE_CACHE[key]
+
+
 def swing_button(frame, rect):
     """Use the existing template + circle/text check only as a ready indicator.
 
@@ -1207,17 +1583,16 @@ def swing_button(frame, rect):
     h, w = frame.shape[:2]
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
     area = gray[int(.55*h):int(.88*h), int(.80*w):int(.99*w)]
-    if SWING_TEMPLATE.is_file():
-        template = cv2.imread(str(SWING_TEMPLATE), cv2.IMREAD_GRAYSCALE)
-        if template is not None:
-            for scale in (.70,.85,1.,1.15,1.30):
-                t = cv2.resize(template, None, fx=scale, fy=scale)
-                if t.shape[0] >= area.shape[0] or t.shape[1] >= area.shape[1]:
-                    continue
-                _, score, _, xy = cv2.minMaxLoc(cv2.matchTemplate(area, t, cv2.TM_CCOEFF_NORMED))
-                if score >= .83:
-                    return (int(.80*w)+xy[0]+t.shape[1]//2,
-                            int(.55*h)+xy[1]+t.shape[0]//2)
+    template = _cached_swing_template(SWING_TEMPLATE)
+    if template is not None:
+        for scale in (.70,.85,1.,1.15,1.30,1.45,1.50,1.60):
+            t = cv2.resize(template, None, fx=scale, fy=scale)
+            if t.shape[0] >= area.shape[0] or t.shape[1] >= area.shape[1]:
+                continue
+            _, score, _, xy = cv2.minMaxLoc(cv2.matchTemplate(area, t, cv2.TM_CCOEFF_NORMED))
+            if score >= .83:
+                return (int(.80*w)+xy[0]+t.shape[1]//2,
+                        int(.55*h)+xy[1]+t.shape[0]//2)
     circles = cv2.HoughCircles(cv2.GaussianBlur(area,(7,7),1.4), cv2.HOUGH_GRADIENT,
                               1.2, minDist=35, param1=115, param2=36,
                               minRadius=max(17,int(.025*w)), maxRadius=int(.058*w))
@@ -1230,7 +1605,7 @@ def swing_button(frame, rect):
     # The golfer can overlap the left arc and defeat full-circle matching.
     # On the recorded window geometry, independently require the exact label
     # plus substantial visible white circular border at its calibrated place.
-    if abs(w-1288)<=10 and abs(h-728)<=10:
+    if is_supported_frame_size(w, h):
         cx,cy,r=round(.895*w),round(.727*h),round(.036*w)
         label=frame[cy-round(.28*r):cy+round(.38*r),cx-round(.75*r):cx+round(.75*r)]
         texts=ocr_variants(label,modes=(7,13),scale=6)
@@ -1246,25 +1621,44 @@ def swing_button(frame, rect):
 
 
 def saved_target(rect, meter):
-    data = json.loads(CALIBRATION.read_text(encoding='utf-8'))
+    stat = CALIBRATION.stat()
+    key = (str(CALIBRATION), stat.st_mtime_ns, stat.st_size)
+    if key not in _ACCURACY_CACHE:
+        _ACCURACY_CACHE.clear()
+        _ACCURACY_CACHE[key] = json.loads(CALIBRATION.read_text(encoding='utf-8'))
+    data = _ACCURACY_CACHE[key]
     fraction = float(data['accuracy_x_fraction'])
     if not math.isfinite(fraction) or not .25 < fraction < .90:
         raise ValueError('Invalid saved accuracy calibration')
     return round(fraction*rect['width'])-(meter['left']-rect['left'])
 
 
+def unpad_frame(frame, rect):
+    """Strip virtual chrome_pad margins so screen-space meter coordinates match live grabs."""
+    pad = rect.get('chrome_pad')
+    if not pad:
+        return frame
+    pl, pt, pr, pb = pad
+    if frame.shape[:2] == (rect['height'] + pt + pb, rect['width'] + pl + pr):
+        return frame[pt:pt + rect['height'], pl:pl + rect['width']]
+    return frame
+
+
 def ready_meter(frame, rect):
+    raw = unpad_frame(frame, rect)
     r = meter_rect(rect)
     x, y = r['left']-rect['left'], r['top']-rect['top']
-    band = frame[y:y+r['height'], x:x+r['width']]
+    band = raw[y:y+r['height'], x:x+r['width']]
     return detect_meter(band, saved_target(rect, r))
 
 
 def inspect_screen(frame,rect):
     """Read all required screen controls from exactly one captured frame."""
+    vrect = frame_rect(rect, frame)
     state=shot_state(frame)
-    button=swing_button(frame,rect)
+    button=swing_button(frame,vrect)
     meter=ready_meter(frame,rect)
+    raw=unpad_frame(frame,rect)
     region=meter_rect(rect)
     x,y=region['left']-rect['left'],region['top']-rect['top']
     details=None
@@ -1272,8 +1666,8 @@ def inspect_screen(frame,rect):
         details=dict(**asdict(meter),capture=region,
                      full_power_x_window=x+meter.origin,neutral_x_window=x+meter.zero,
                      accuracy_x_window=x+meter.target,
-                     yellow_power=yellow_power(frame[y:y+region['height'],x:x+region['width']],meter),
-                     green_front=green_front(frame[y:y+region['height'],x:x+region['width']],meter))
+                     yellow_power=yellow_power(raw[y:y+region['height'],x:x+region['width']],meter),
+                     green_front=green_front(raw[y:y+region['height'],x:x+region['width']],meter))
     checks=dict(distance=state['distance'] is not None and state['unit'] in ('yd','ft'),
                 club=state.get('club_name') is not None and state['club_range'] is not None,
                 wind=state.get('wind') is not None,
@@ -1315,7 +1709,7 @@ def detections_agree(a,b):
     return all(abs(a['meter'][k]-b['meter'][k])<=2 for k in ('origin','zero','blue_left','blue_right','target'))
 
 
-def readiness_problems(state, frame, rect, expected=None):
+def readiness_problems(state, frame, rect, expected=None, *, optional_conditions=False):
     """Report exactly which live readings are still missing or inconsistent.
 
     Never turn a missing measurement into a guessed value.
@@ -1339,9 +1733,9 @@ def readiness_problems(state, frame, rect, expected=None):
     if (state.get('putt') is None or
             (state.get('unit') is not None and state['putt'] != (state['unit']=='ft'))):
         problems.append('putting-mode agreement')
-    if state.get('elevation_ft') is None:
+    if not optional_conditions and state.get('elevation_ft') is None:
         problems.append('elevation')
-    if state.get('wind') is None:
+    if not optional_conditions and state.get('wind') is None:
         problems.append('wind')
     if not state.get('club_name'):
         problems.append('club name')
@@ -1361,11 +1755,20 @@ def readiness_problems(state, frame, rect, expected=None):
     return problems
 
 
+def stable_ready_signature(state):
+    wind=state.get('wind') or {}
+    signature=(state_signature(state),state['mode'],state['club_name'],
+              state['elevation_ft'],state.get('green_speed') if state['putt'] else None,
+              wind.get('low_mph'),wind.get('high_mph'))
+    vector=(wind.get('screen_dx',0),wind.get('screen_dy',0))
+    return signature,vector
+
+
 def stable_state(safety, sct, rect, timeout=30.0, expected=None):
     """Reacquire two agreeing *complete* readings, tolerating transient bad OCR.
 
     The original four attempts were too brittle immediately after a shot.
-    This retry is time-bounded; F9 and desktop-focus checks remain active.
+    Nine-hole play starts a fresh observation window when a retry times out.
     """
     started = time.perf_counter()
     last_signature = None
@@ -1375,10 +1778,26 @@ def stable_state(safety, sct, rect, timeout=30.0, expected=None):
     last_problems = ['no readable frame']
     last_frame = None
     samples = 0
-    while time.perf_counter()-started < timeout:
+    progress_revision = 0
+    completing_round = getattr(safety, 'complete_round', False) is True
+    generation = getattr(safety, 'focus_generation', None)
+    unresolved = False
+
+    def recovery_windows():
+        nonlocal unresolved
+        try:
+            yield from observation_windows(
+                safety, timeout, 'Waiting for a readable shot HUD', started=started,
+                progress=lambda: progress_revision)
+        except UnresolvedObservation:
+            unresolved = True
+
+    for reopened in recovery_windows():
         safety.check()
         captured_at=time.perf_counter()
         frame = capture(sct, rect)
+        if completing_round:
+            captured_at=time.perf_counter()
         state = shot_state(frame)
         state['captured_at']=captured_at
         solo_putt=(GAME is not None and GAME.observer.solo_confirmed is True
@@ -1393,22 +1812,24 @@ def stable_state(safety, sct, rect, timeout=30.0, expected=None):
             # budget, rather than starting its clock after two full OCR reads.
             GAME.inspect_ready(safety,sct,rect,frame,state,captured_at)
         safety.check()
+        current_generation = getattr(safety, 'focus_generation', None)
+        if reopened or generation != current_generation:
+            last_signature = last_good_at = last_wind = None
+        generation = current_generation
         samples += 1
-        problems = readiness_problems(state, frame, rect, expected)
+        optional_conditions = completing_round and not state.get('putt')
+        problems = readiness_problems(state, frame, rect, expected, optional_conditions=optional_conditions)
         if solo_putt and not fresh_putt:
             problems.append('fresh verified putt HUD')
         now = time.perf_counter()
         last_problems = problems
         last_frame = frame
         if not problems:
-            wind=state['wind']
-            signature = (state_signature(state),state['mode'],state['club_name'],
-                         state['elevation_ft'],state.get('green_speed') if state['putt'] else None,
-                         wind['low_mph'],wind['high_mph'])
-            vector=(wind['screen_dx'],wind['screen_dy'])
+            progress_revision += 1
+            signature,vector=stable_ready_signature(state)
             # Slow OCR is allowed only when each complete putt reading has
             # independently fresh ownership and measured-HUD proof.
-            matching_window=timeout if fresh_putt else 8.0
+            matching_window=timeout if fresh_putt else 15.0
             if (signature == last_signature and last_good_at is not None and now-last_good_at <= matching_window
                     and last_wind is not None and math.dist(vector,last_wind)<=.20):
                 print(f'READY: two matching live readings after {now-started:.1f}s', flush=True)
@@ -1418,7 +1839,9 @@ def stable_state(safety, sct, rect, timeout=30.0, expected=None):
         elif expected and any('changed unexpectedly' in p for p in problems):
             diagnostic_state('transition_mismatch', dict(expected=expected, observed=state,
                                                          problems=problems), frame)
-            raise RuntimeError('Next-shot hole/stroke does not match verified transition; stopped')
+            if not completing_round:
+                raise RuntimeError('Next-shot hole/stroke does not match verified transition; stopped')
+            last_signature = last_good_at = last_wind = None
         elif solo_putt:
             last_signature,last_good_at,last_wind=None,None,None
         elif last_good_at is not None and now-last_good_at > 8.0:
@@ -1426,13 +1849,22 @@ def stable_state(safety, sct, rect, timeout=30.0, expected=None):
         if now-last_report_at >= 6.0:
             print('WAITING FOR NEXT SHOT HUD: '+(', '.join(problems) if problems else
                   'one verified frame; confirming again'), flush=True)
-            diagnostic_state(f'ready_wait_{samples}', dict(elapsed=round(now-started,1),
+            name = 'ready_wait_latest' if completing_round else f'ready_wait_{samples}'
+            diagnostic_state(name, dict(elapsed=round(now-started,1),
                              missing=problems, expected=expected, observed=state), frame)
             last_report_at = now
         safety.wait(.20)
     if last_frame is not None:
         DEBUG.mkdir(exist_ok=True)
         cv2.imwrite(str(DEBUG/'next_shot_not_ready.png'), last_frame)
+    if unresolved and completing_round:
+        diagnostic_state('target_unavailable', dict(
+            state='TARGET_UNAVAILABLE',
+            expected=expected,
+            missing=last_problems,
+            elapsed=round(time.perf_counter()-started, 1),
+        ), last_frame)
+        return None
     raise RuntimeError('Next shot could not be verified within '
                        f'{timeout:g}s; missing: {", ".join(last_problems) or "two matching frames"}. '
                        'Saved automation_debug/next_shot_not_ready.png; no new swing')
@@ -1454,10 +1886,14 @@ def park_on_meter(safety, rect):
     safety.check()
 
 
-def select_club(safety, sct, rect, state, frame):
+def select_club(safety, sct, rect, state, frame, *, timing=None):
     """Cycle only the bottom-left club/range control, verifying after each step."""
+    completion = timing is not None and timing.best_effort
+    bunker = is_bunker_state(state)
+    if completion and not bunker and timing.out_of_analysis_time():
+        return state, frame
     learning_event('note_club',state)
-    if is_bunker_state(state):
+    if bunker and not completion:
         raise RuntimeError(BUNKER_BLOCK_REASON)
     target = state['distance']
     low,high=(.12,.85) if state['putt'] else (.25,.90) if state['mode'] in ('CHIP','PITCH') else (.35,.92)
@@ -1465,13 +1901,19 @@ def select_club(safety, sct, rect, state, frame):
         low,high=(1.,1.25) if state.get('strategy',{}).get('hazards_verified') else (.90,1.10)
     def requested(s):
         if is_bunker_state(s):
-            raise RuntimeError(BUNKER_BLOCK_REASON)
+            if not completion:
+                raise RuntimeError(BUNKER_BLOCK_REASON)
+            return s['distance'] / s['club_range']
         if POWER_MODEL:
-            return POWER_MODEL.plan(s,for_selection=True)['unclipped_power']
-        return target/s['club_range']
+            try:
+                return POWER_MODEL.plan(s,for_selection=True)['unclipped_power']
+            except ValueError:
+                if not completion:
+                    raise
+        return (s['distance'] if completion else target) / s['club_range']
     def suitable(s):
-        if s.get('lie')=='BUNKER' and s.get('club_name') not in ('SW','LW','PW','GW'):
-            return False
+        if is_bunker_state(s) and completion:
+            return s.get('lie') == 'BUNKER' and s.get('club_name') in ('SW','LW','PW','GW')
         power=requested(s)
         if (s['mode']=='PUTT' and s['unit']=='ft' and s.get('target_hole_link')
                 and target<=2.5 and power<=high and (power>=.025 or allows_minimum_putt_power(s))):
@@ -1495,10 +1937,14 @@ def select_club(safety, sct, rect, state, frame):
     visited=set()
     observed_ranges={state['club_range']}
     for step in range(1,15):
+        if completion and not bunker and timing.out_of_analysis_time():
+            return state, frame
         previous=state['club_range']
         need_larger=requested(state)>high
         key=(state.get('club_name'),previous,direction)
         if key in visited:
+            if completion and not bunker:
+                return state, frame
             # Some club controls wrap instead of staying unchanged at an end.
             # A repeated selection cycle can still leave us on the shortest
             # observed range for a short shot. Use its actual verified power
@@ -1513,20 +1959,29 @@ def select_club(safety, sct, rect, state, frame):
             raise RuntimeError('Club selection repeated a verified club/direction; stopped before another wheel input')
         visited.add(key)
         safety.check()
+        focus_generation = getattr(safety, 'focus_generation', None)
         if GAME is not None:
             GAME.require_turn(safety,sct,rect,state)
-        if is_bunker_state(state):
+        if is_bunker_state(state) and not completion:
             raise RuntimeError(BUNKER_BLOCK_REASON)
+        bunker = is_bunker_state(state)
+        if completion and not bunker and timing.out_of_analysis_time():
+            return state, frame
         # Wheel over the club's printed range; never wheel over the 3D course.
         move_to(rect['left']+round(.14*rect['width']), rect['top']+round(.96*rect['height']))
         safety.check()
+        if getattr(safety, 'focus_generation', None) != focus_generation:
+            raise RoundFocusInterrupted('Focus recovered before club selection; refresh the controls')
         send(WHEEL, data=(direction*120)&0xffffffff)
         # The application opens CLUB SELECTION on hover over the range. It hides Swing,
         # so leave the range immediately after the wheel event, before OCR.
         park_on_meter(safety,rect)
         safety.wait(.20)
-        new, frame = stable_state(safety, sct, rect,
-                                 expected={'hole':state.get('hole'),'shot':state.get('shot')})
+        observed = stable_state(safety, sct, rect,
+                                expected={'hole':state.get('hole'),'shot':state.get('shot')})
+        if observed is None:
+            raise UnresolvedObservation('Club-selection state could not be verified')
+        new, frame = observed
         if GAME is not None:
             GAME.inspect(frame,new,captured_at=new.get('captured_at'))
         learning_event('note_club',new)
@@ -1543,6 +1998,15 @@ def select_club(safety, sct, rect, state, frame):
             raise RuntimeError('Shot mode or target changed during club selection; stopped')
         if suitable(new):
             return new, frame
+        if completion and is_bunker_state(new):
+            bunker = True
+            observed_ranges.add(new['club_range'])
+            if new['club_range'] == previous and not boundary_tried:
+                direction = -direction
+                boundary_tried = True
+            state = new
+            continue  # Search the bag, reversing once at the boundary until a wedge is verified.
+        bunker = False
         observed_ranges.add(new['club_range'])
         delta=new['club_range']-previous
         if delta:
@@ -1560,18 +2024,30 @@ def select_club(safety, sct, rect, state, frame):
                 # hard minimum that guards execution; never invent a range.
                 if requested(new)>=.025 or allows_minimum_putt_power(new):
                     return new,frame
+                if completion:
+                    return new, frame
                 raise RuntimeError('Shortest verified club range still requires power below the controlled minimum')
             if boundary_tried:
                 break
             direction=-direction
             boundary_tried=True
         state = new
+    if completion and not bunker:
+        return state, frame
     raise RuntimeError(f'No usable club/range verified for {target:g} {state["unit"]}; stopped')
 
 
 def drag_swing(safety, sct, rect, reference, meter, required):
     """Recorded activation + live yellow-power feedback, with unconditional up."""
-    if abs(rect['width']-reference.width)>10 or abs(rect['height']-reference.height)>10:
+    same_size = abs(rect['width']-reference.width)<=10 and abs(rect['height']-reference.height)<=10
+    ref_ratio = reference.width / reference.height if reference.height > 0 else 0
+    cur_ratio = rect['width'] / rect['height'] if rect['height'] > 0 else 0
+    same_aspect = (
+        ref_ratio > 0 and cur_ratio > 0
+        and abs(cur_ratio - ref_ratio) / ref_ratio <= 0.025
+        and is_supported_frame_size(rect['width'], rect['height'])
+    )
+    if not (same_size or same_aspect):
         raise RuntimeError('Window differs from saved stroke geometry; re-record before playing')
     x = rect['left']+round(reference.anchor[0]*rect['width'])
     y = rect['top']+round(reference.anchor[1]*rect['height'])
@@ -1595,8 +2071,13 @@ def drag_swing(safety, sct, rect, reference, meter, required):
     saw_increase = False
     reference_pixels = reference.pull*rect['height']
     cadence = min(.020, max(.004, reference.drag_seconds/reference_pixels))
-    try:
-        safety.press()
+
+    def release_swing():
+        safety.release()
+        print('LEFT MOUSE RELEASE VERIFIED', flush=True)
+
+    safety.press()
+    with preserve_failure('Release swing', release_swing):
         while time.perf_counter()-started < max(9, reference.drag_seconds*1.6):
             safety.check()
             band = capture(sct, r)
@@ -1627,13 +2108,6 @@ def drag_swing(safety, sct, rect, reference, meter, required):
             move_to(x, y)
             safety.wait(cadence)
         raise RuntimeError(f'Power timeout; best observed {best:.1%}')
-    finally:
-        try:
-            safety.release()
-        except BaseException:
-            print('MOUSE RELEASE REQUEST SENT; cleared state not verified',flush=True)
-            raise
-        print('LEFT MOUSE RELEASE VERIFIED', flush=True)
 
 
 def accuracy_click(safety, sct, rect, meter, reference):
@@ -1646,7 +2120,16 @@ def accuracy_click(safety, sct, rect, meter, reference):
     records = []
     last_band = None
     clicked = False
-    try:
+
+    def save_trace():
+        # Disk writes happen after the time-critical loop.
+        DEBUG.mkdir(exist_ok=True)
+        (DEBUG/'accuracy_trace.json').write_text(json.dumps(dict(target=meter.target, clicked=clicked,
+                                                               samples=records), indent=2), encoding='utf-8')
+        if last_band is not None:
+            cv2.imwrite(str(DEBUG/'last_accuracy_meter.png'), last_band)
+
+    with preserve_failure('Save accuracy trace', save_trace):
         while time.perf_counter()-started < timeout:
             safety.check()
             last_band = capture(sct, region)
@@ -1656,47 +2139,52 @@ def accuracy_click(safety, sct, rect, meter, reference):
                 DIAGNOSTICS.meter('green',last_band,edge)
             records.append(dict(t=now-started, edge=edge))
             if tracker.update(now, edge):
-                # Release in this nested finally even on F9 or click-hold error.
-                try:
-                    safety.press()
+                safety.press()
+                with preserve_failure('Release accuracy click', safety.release):
                     safety.wait(min(.025, max(.010, reference.click_seconds)))
-                finally:
-                    safety.release()
                 clicked = True
                 print(f'ACCURACY INPUT SENT: edge={edge}, target={meter.target}', flush=True)
                 return True
             safety.wait(.002)
         raise RuntimeError('Moving green return never verified a target crossing; no speculative click')
-    finally:
-        # Disk writes happen after the time-critical loop, never before a click.
-        DEBUG.mkdir(exist_ok=True)
-        (DEBUG/'accuracy_trace.json').write_text(json.dumps(dict(target=meter.target, clicked=clicked,
-                                                               samples=records), indent=2), encoding='utf-8')
-        if last_band is not None:
-            cv2.imwrite(str(DEBUG/'last_accuracy_meter.png'), last_band)
 
 
 def wait_until_next(safety, sct, rect, before, timeout=90, observer=None):
     tracker = TransitionTracker(before)
+    completing_round = getattr(safety, 'complete_round', False) is True
     started = time.perf_counter()
     completion_count = 0
     scorecard_count = 0
     holed_out_count = 0
-    while time.perf_counter()-started < timeout:
+    last_report_at = started - 6
+    generation = getattr(safety, 'focus_generation', None)
+    mp_wait_ticks = [0]
+    for reopened in observation_windows(
+        safety, timeout, 'Waiting to verify the last stroke', started=started,
+        progress=lambda: (tracker.count, tracker.last if tracker.count else None,
+                          completion_count, scorecard_count, mp_wait_ticks[0]),
+    ):
         safety.wait(.35)
         captured_at=time.perf_counter()
         frame = capture(sct, rect)
+        if completing_round:
+            captured_at=time.perf_counter()
+        current_generation = getattr(safety, 'focus_generation', None)
+        if reopened or generation != current_generation:
+            tracker = TransitionTracker(before)
+            completion_count = scorecard_count = holed_out_count = 0
+        generation = current_generation
         # Completion must be explicit and repeat on the central result panel.
         panel = ' '.join(ocr_variants(crop(frame, (.18,.16,.88,.88)), modes=(11,), scale=2))
         safety.check()
         completion_count = completion_count+1 if complete_text(panel) else 0
         holed_out_count = holed_out_count+1 if re.search(r'\bHOLED\s+OUT\b', panel, re.I) else 0
         card=None
-        if not completion_count and observer is not None:
+        if observer is not None and (completing_round or not completion_count):
             from round_manager import scorecard
             card=scorecard(frame,ocr_variants)
             if card is not None:
-                completion_count=1
+                completion_count=max(completion_count,1)
         # Count repeated result evidence independently from the generic text.
         if card is not None:
             scorecard_count+=1
@@ -1706,7 +2194,10 @@ def wait_until_next(safety, sct, rect, before, timeout=90, observer=None):
             completion_count=2
         if completion_count >= 2:
             report=observer.report() if observer else {}
-            if observer and not (report.get('scene_motion_observed') or report.get('moving_ball_candidate_tracked')):
+            motion = report.get('scene_motion_observed') or report.get('moving_ball_candidate_tracked')
+            if observer and not motion and not (completing_round and scorecard_count >= 2):
+                if completing_round:
+                    continue
                 raise RuntimeError('Completion text appeared without observed shot motion; stopped unverified')
             diagnostic_state('completion_verified',dict(text=panel,scorecard=card,motion=report,hole=before.get('hole')),frame)
             after = dict(complete=True,motion=report,hole=before.get('hole'),scorecard=card)
@@ -1727,9 +2218,30 @@ def wait_until_next(safety, sct, rect, before, timeout=90, observer=None):
                 diagnostic_state('hole_complete_after_verified_concession',context,frame)
                 return 'complete',dict(complete=True,source='verified concession plus repeated completion text')
         if context is not None:
-            context,_=GAME.refresh_solo_turn_context(
-                safety,sct,rect,frame,state,context)
-        diagnostic_state(f'post_shot_read_{time.time_ns()}',state,frame)
+            if (getattr(getattr(GAME, 'observer', None), 'multiplayer_confirmed', False) is True
+                    and context.get('turn_state') in (
+                        'WATCHING_OPPONENT', 'WATCHING_TEAMMATE', 'OTHER_PLAYER_ACTIVE', 'OWN_SHOT_IN_PROGRESS'
+                    )):
+                mp_wait_ticks[0] += 1
+            try:
+                context,_=GAME.refresh_solo_turn_context(
+                    safety,sct,rect,frame,state,context)
+            except RuntimeError as exc:
+                msg = str(exc)
+                if not completing_round or (
+                    'live lie or owner changed' not in msg
+                    and 'fresh solo HUD measurements changed or unverified' not in msg
+                ):
+                    raise
+                tracker = TransitionTracker(before)
+                continue
+        if completing_round:
+            now = time.perf_counter()
+            if now - last_report_at >= 6:
+                diagnostic_state('post_shot_read_latest', state, frame)
+                last_report_at = now
+        else:
+            diagnostic_state(f'post_shot_read_{time.time_ns()}',state,frame)
         safety.check()
         # Verify that the prior stroke completed independently of whether the
         # *next* target is temporarily hidden. Full measurements are required
@@ -1739,9 +2251,10 @@ def wait_until_next(safety, sct, rect, before, timeout=90, observer=None):
                  and state['putt']==(state['mode']=='PUTT')
                  and swing_button(frame, rect) is not None and ready_meter(frame, rect) is not None)
         if context is not None:
+            player_id = get_player()
             if (ready and tracker.count and context.get('format')=='SOLO_STROKE'
-                    and context.get('active_player')==PLAYER
-                    and context.get('ball_owner')==PLAYER
+                    and context.get('active_player')==player_id
+                    and context.get('ball_owner')==player_id
                     and context['permission'].get('reasons')==['turn evidence stale or absent']
                     and state_signature(state)==tracker.last):
                 # A matching late OCR frame neither counts nor erases an
@@ -1752,9 +2265,16 @@ def wait_until_next(safety, sct, rect, before, timeout=90, observer=None):
         if outcome:
             report=observer.report() if observer else {}
             if observer:
-                if report.get('capture_error'):
+                motion = report.get('scene_motion_observed') or report.get('moving_ball_candidate_tracked')
+                solo_advance = (completing_round and outcome == 'next' and context is not None
+                                and context.get('format') == 'SOLO_STROKE' and context['permission']['allowed'])
+                if report.get('capture_error') and not solo_advance:
+                    if completing_round:
+                        continue
                     raise RuntimeError('MSS motion observer failed: '+report['capture_error'])
-                if not (report.get('scene_motion_observed') or report.get('moving_ball_candidate_tracked')):
+                if not motion and not solo_advance:
+                    if completing_round:
+                        continue
                     raise RuntimeError('HUD changed without video motion evidence; shot movement unverified')
                 same_hole=(before.get('hole') is not None and state.get('hole')==before['hole'])
                 increment=(before.get('shot') is not None and state.get('shot') is not None
@@ -1763,13 +2283,17 @@ def wait_until_next(safety, sct, rect, before, timeout=90, observer=None):
                     raise RuntimeError('Next HUD is ready but stroke increment was not verified; no repeat shot')
                 if outcome=='next' and state['shot']!=before['shot']+1:
                     diagnostic_state('unexpected_stroke_advance',dict(before=before,after=state,motion=report),frame)
-                    raise RuntimeError('Stroke counter advanced by more than one; possible penalty or external stroke. '
-                                       'Stop for a new plan; no automatic repeat shot')
+                    if not solo_advance:
+                        raise RuntimeError('Stroke counter advanced by more than one; possible penalty or external stroke. '
+                                           'Stop for a new plan; no automatic repeat shot')
+                    state['extra_strokes'] = state['shot'] - before['shot'] - 1
                 state['motion']=report
-                state['movement_verification']='video motion plus stable stroke/HUD advance'
-                stats=shot_stats(frame)
-                if stats is not None and stats!=before.get('previous_stats'):
-                    state['fresh_stats']=stats
+                state['movement_verification']=('video motion plus stable stroke/HUD advance' if motion
+                                                else 'stable verified solo stroke/HUD advance')
+                if motion and not state.get('extra_strokes') and not before.get('stats_baseline_skipped'):
+                    stats=shot_stats(frame)
+                    if stats is not None and stats!=before.get('previous_stats'):
+                        state['fresh_stats']=stats
             return outcome, state
     raise RuntimeError('Could not verify the next ready shot or hole completion; no repeat shot')
 
@@ -1813,10 +2337,62 @@ def run_hole(safety, sct, rect, reference, max_shots=15, one_shot=False, *, bunk
         raise RuntimeError('Verified game/turn coordinator is required before live play')
     if bunker_trial is not None and not one_shot:
         raise ValueError('Bunker calibration is limited to a single stroke')
+    completing_round = getattr(safety, 'complete_round', False) is True and not one_shot
     number=0
+    strokes_started = 0
+    preinput_retries = 0
+    bunker_escape_attempts = 0
+    unresolved_state_retries = 0
+    pending_timing = None
     expected_next = dict(zip(('hole','shot'),bunker_trial)) if bunker_trial is not None else expected_start
     verified_practice_transition = False
-    while max_shots==0 or number<max_shots:
+
+    MAX_PREINPUT_RETRIES = 6
+
+    def reacquire_before_input(state, timing, error):
+        nonlocal expected_next, pending_timing, preinput_retries, verified_practice_transition
+        message = str(error)
+        non_retryable = (
+            're-record before playing',
+            'does not align with the visible meter',
+            'outside the visible meter',
+            'Not enough upward travel',
+        )
+        if not completing_round or any(token in message for token in non_retryable):
+            raise error
+        safety.check()
+        preinput_retries += 1
+        if preinput_retries > MAX_PREINPUT_RETRIES:
+            raise RuntimeError(f'Pre-stroke verification failed {preinput_retries} times: {message}')
+        if preinput_retries % 3 == 0:
+            safety.recover_vision('Waiting to verify the next input')
+        safety.wait(.35)
+        pending_timing = timing
+        expected_next = {'hole': state['hole'], 'shot': state['shot']}
+        verified_practice_transition = True  # Fresh ownership is checked again before input.
+        if DIAGNOSTICS:
+            DIAGNOSTICS.event('reacquiring_before_stroke', shot_id=shot_id, attempt=preinput_retries,
+                              reason=message, **expected_next)
+
+    def restart_state_detection(reason, expected):
+        nonlocal unresolved_state_retries
+        unresolved_state_retries += 1
+        if DIAGNOSTICS:
+            DIAGNOSTICS.event(
+                'target_measurement_unavailable',
+                reason=reason,
+                retry=unresolved_state_retries,
+                retry_limit=MAX_UNRESOLVED_STATE_RETRIES,
+                expected=expected,
+                input_sent=False,
+            )
+        if unresolved_state_retries > MAX_UNRESOLVED_STATE_RETRIES:
+            raise RuntimeError(
+                f'Target/state remains unresolved after '
+                f'{MAX_UNRESOLVED_STATE_RETRIES} fresh detection cycle; no input sent')
+        print('TARGET MEASUREMENT UNAVAILABLE; returning to state detection.', flush=True)
+
+    while max_shots==0 or strokes_started<max_shots:
         number+=1
         park_on_meter(safety,rect)
         # The transition already checked ownership on this timed solo turn.
@@ -1830,27 +2406,47 @@ def run_hole(safety, sct, rect, reference, max_shots=15, one_shot=False, *, bunk
         shot_id = DIAGNOSTICS.shot_id(number) if DIAGNOSTICS else None
         if DIAGNOSTICS:
             DIAGNOSTICS.event('shot_attempt_started', shot_id=shot_id)
-        timing = ShotTiming()
+        timing = pending_timing or (
+            ShotTiming(best_effort=True) if (completing_round or bunker_trial is not None) else ShotTiming()
+        )
+        pending_timing = None
         # The prior transition was verified, but a new HUD may need time to
         # settle. Re-read it without guessing or repeating the previous shot.
         practice_seconds=getattr(GAME.observer,'practice_shot_seconds',0)
-        state, frame = stable_state(safety, sct, rect,
-                                    timeout=_reacquisition_timeout(expected_next,practice_seconds),
-                                    expected=expected_next)
+        timeout = _reacquisition_timeout(expected_next,practice_seconds)
+        if completing_round and not practice_seconds:
+            timeout = 60
+        try:
+            observed = stable_state(safety, sct, rect, timeout=timeout, expected=expected_next)
+        except UnresolvedObservation as exc:
+            observed = None
+            unresolved_reason = str(exc)
+        else:
+            unresolved_reason = 'Required target/HUD measurement unavailable after bounded retries'
+        if observed is None:
+            restart_state_detection(unresolved_reason, expected_next)
+            continue
+        state, frame = observed
+        unresolved_state_retries = 0
+        safety.check_stroke_identity(state)
         timing.record('detection', timing.started)
         timing.require_decision_budget()
         expected_next = None
         # Stop on sand already observed by stable_state. A later OCR miss must
         # not replace that evidence with an unknown lie before the bunker guard.
-        if bunker_trial is not None or not is_bunker_state(state):
+        if completing_round or bunker_trial is not None or not is_bunker_state(state):
             safety_started = timing.clock()
-            GAME.require_turn(safety,sct,rect,state)
+            try:
+                GAME.require_turn(safety,sct,rect,state)
+            except (RuntimeError, ScreenShotError, OSError) as exc:
+                reacquire_before_input(state, timing, exc)
+                continue
             timing.record('safety', safety_started)
             if DIAGNOSTICS:
                 DIAGNOSTICS.shot_stage('observation_validation_passed',**shot_parameters(state))
         DEBUG.mkdir(exist_ok=True)
         cv2.imwrite(str(DEBUG/f'before_shot_{number:02d}.png'), frame)
-        if is_bunker_state(state) and bunker_trial is None:
+        if is_bunker_state(state) and bunker_trial is None and not completing_round:
             # Report the provisional model before any club-selection input.
             # Its power=None is deliberately non-executable. arm_stroke also
             # blocks sand if the lie changes during a later reread.
@@ -1870,19 +2466,46 @@ def run_hole(safety, sct, rect, reference, max_shots=15, one_shot=False, *, bunk
             previous_state = state
             club_started = timing.clock()
             timing.require_decision_budget()
-            state, frame = select_club(safety, sct, rect, state, frame)
-            timing.record('club_selection', club_started)
-            if state is not previous_state or not state.get('game_context', {}).get('practice_clock'):
-                safety_started = timing.clock()
-                GAME.require_turn(safety,sct,rect,state)
-                timing.record('safety', safety_started)
+            try:
+                if completing_round:
+                    state, frame = select_club(safety, sct, rect, state, frame, timing=timing)
+                else:
+                    state, frame = select_club(safety, sct, rect, state, frame)
+                timing.record('club_selection', club_started)
+                if state is not previous_state or not state.get('game_context', {}).get('practice_clock'):
+                    safety_started = timing.clock()
+                    GAME.require_turn(safety,sct,rect,state)
+                    timing.record('safety', safety_started)
+            except UnresolvedObservation as exc:
+                restart_state_detection(
+                    str(exc), {'hole': state.get('hole'), 'shot': state.get('shot')})
+                continue
+            except (RuntimeError, ScreenShotError, OSError) as exc:
+                reacquire_before_input(state, timing, exc)
+                continue
         if DIAGNOSTICS:
             DIAGNOSTICS.shot_stage('club_selected',**shot_parameters(state))
-            state['previous_stats']=shot_stats(frame)
+            if completing_round and timing.out_of_analysis_time():
+                state['stats_baseline_skipped'] = True
+            else:
+                state['previous_stats']=shot_stats(frame)
         planned_parameters=shot_parameters(state)
         planning_started = timing.clock()
-        plan=(build_plan(state, POWER_MODEL) if bunker_trial is None
-              else bunker_calibration_plan(state,*bunker_trial,reference=bunker_reference))
+        if bunker_trial is not None:
+            plan = bunker_calibration_plan(state,*bunker_trial,reference=bunker_reference)
+        elif completing_round and is_bunker_state(state):
+            state['bunker_escape_attempts'] = bunker_escape_attempts
+            plan = completion_plan(state, 'verified bunker lie')
+        elif completing_round and timing.out_of_analysis_time():
+            plan = completion_plan(state, 'decision time reached 60 seconds')
+        else:
+            try:
+                plan = (ranked_completion_plan(state, POWER_MODEL, timing) if completing_round
+                        else build_plan(state, POWER_MODEL))
+            except ValueError as exc:
+                if not completing_round:
+                    raise
+                plan = completion_plan(state, str(exc))
         timing.record('planning', planning_started)
         power=plan['power']
         diagnostic_state(f'shot_{number:02d}_plan',dict(state=state,plan=plan),frame)
@@ -1893,7 +2516,7 @@ def run_hole(safety, sct, rect, reference, max_shots=15, one_shot=False, *, bunk
                                    spin_indicator=state.get('spin_indicator'),spin_advice=plan.get('spin_advice'))
         if plan.get('automatic_swing_allowed') is False:
             raise RuntimeError(plan.get('block_reason',BUNKER_BLOCK_REASON))
-        if DIAGNOSTICS:
+        if DIAGNOSTICS and not completing_round:
             shadow=learning_event('begin_shot',DIAGNOSTICS.shot_id(number),state,plan,POWER_MODEL)
             if shadow:
                 DIAGNOSTICS.event('shadow_recommendation',shot=number,shot_id=shot_id,prediction=shadow)
@@ -1902,7 +2525,8 @@ def run_hole(safety, sct, rect, reference, max_shots=15, one_shot=False, *, bunk
                       flush=True)
         meter = ready_meter(frame, rect)
         if meter is None:
-            raise RuntimeError('Saved mark and visible meter disagree')
+            reacquire_before_input(state, timing, RuntimeError('Saved mark and visible meter disagree'))
+            continue
         print(f'SHOT {number}: hole={state["hole"]}, stroke={state["shot"]}, '
               f'{state["distance"]:g} {state["unit"]}, {state["mode"]}, '
               f'club range={state["club_range"]:g} {state["club_unit"]}, '
@@ -1910,17 +2534,43 @@ def run_hole(safety, sct, rect, reference, max_shots=15, one_shot=False, *, bunk
         # A stroke may have begun on release even if an exception follows.
         # Never retry an interrupted stroke in the same controller run.
         observer=ShotObserver(rect,frame) if DIAGNOSTICS else None
-        if observer:
-            observer.start()
-        captured_before=deepcopy(state)
         accuracy_trace=None
-        try:
+        with ExitStack() as shot_cleanup:
+            if DIAGNOSTICS:
+                shot_cleanup.enter_context(preserve_failure('Save meter trace', DIAGNOSTICS.flush_meters, number))
+            if observer:
+                shot_cleanup.enter_context(preserve_failure('Save shot observation', observer.save, number))
+                observer.start()
+                shot_cleanup.enter_context(preserve_failure('Stop shot observer', observer.close))
             timing.require_decision_budget()
             safety_started = timing.clock()
-            prior_deadline=(GAME.arm_stroke(safety,sct,rect,state,reference) if bunker_trial is None
-                            else GAME.arm_stroke(safety,sct,rect,state,reference,bunker_trial=plan))
-            timing.record('safety', safety_started)
+            focus_generation = getattr(safety, 'focus_generation', None)
             try:
+                if bunker_trial is not None:
+                    prior_deadline = GAME.arm_stroke(safety,sct,rect,state,reference,bunker_trial=plan)
+                elif completing_round and is_bunker_state(state):
+                    prior_deadline = GAME.arm_stroke(safety,sct,rect,state,reference,recovery_plan=plan)
+                elif 'decision' in plan:
+                    prior_deadline = GAME.arm_stroke(safety,sct,rect,state,reference,ranked=True)
+                else:
+                    prior_deadline = GAME.arm_stroke(safety,sct,rect,state,reference)
+            except (RuntimeError, ScreenShotError, OSError) as exc:
+                reacquire_before_input(state, timing, exc)
+                continue
+            timing.record('safety', safety_started)
+            interruption = None
+            presses_before = getattr(safety, 'presses_sent', None)
+            try:
+                if completing_round:
+                    safety.check()
+                    if getattr(safety, 'focus_generation', None) != focus_generation:
+                        reacquire_before_input(state, timing, RoundFocusInterrupted(
+                            'Focus recovered before stroke; refresh the controls'))
+                        continue
+                if completing_round and 'fallback_reason' not in plan and timing.out_of_analysis_time():
+                    plan = completion_plan(state, 'decision time reached 60 seconds during verification')
+                    if DIAGNOSTICS:
+                        DIAGNOSTICS.event('completion_fallback_selected', shot_id=shot_id, plan=plan)
                 power=plan['power']
                 captured_before=deepcopy(state)  # Freeze the final verified state before input.
                 if DIAGNOSTICS:
@@ -1930,7 +2580,9 @@ def run_hole(safety, sct, rect, reference, max_shots=15, one_shot=False, *, bunk
                     if DIAGNOSTICS:
                         DIAGNOSTICS.shot_stage('shot_parameters_changed',planned=planned_parameters,
                                                before_swing=execution_parameters)
-                    raise RuntimeError('Shot parameters changed after planning; no swing')
+                    reacquire_before_input(state, timing, RuntimeError('Shot parameters changed after planning; no swing'))
+                    continue
+                safety.check_stroke_identity(captured_before, reserve=True)
                 timing.before_swing()
                 if DIAGNOSTICS:
                     DIAGNOSTICS.shot_stage('swing_initiated',label='SHOT_EXECUTION',
@@ -1938,9 +2590,41 @@ def run_hole(safety, sct, rect, reference, max_shots=15, one_shot=False, *, bunk
                                            mode=captured_before.get('mode'),
                                            **execution_parameters,aim_angle=0.,
                                            power_pct=100*power,retry_count=0,measurements_match_plan=True)
-                actual = execute_stroke(safety, sct, rect, reference, meter, power, drag_swing, accuracy_click, timing)
+                if completing_round:
+                    safety_lock = getattr(safety, 'lock', None)
+                    with (safety_lock if hasattr(safety_lock, '__enter__') else nullcontext()):
+                        safety.stroke_focus_lost = False
+                        safety.stroke_in_progress = True
+                    if observer:
+                        observer.arm()
+                try:
+                    strokes_started += 1
+                    actual = execute_stroke(safety, sct, rect, reference, meter, power, drag_swing, accuracy_click, timing)
+                except (RuntimeError, ScreenShotError, OSError) as exc:
+                    if not completing_round:
+                        raise
+                    actual = None
+                    interruption = exc
             finally:
+                if completing_round:
+                    safety_lock = getattr(safety, 'lock', None)
+                    with (safety_lock if hasattr(safety_lock, '__enter__') else nullcontext()):
+                        safety.stroke_in_progress = False
                 safety.deadline=prior_deadline
+            if interruption is not None:
+                try:
+                    safety.check()
+                except KeyboardInterrupt as stop:
+                    stop.add_note(cleanup_error('Interrupted stroke', interruption))
+                    raise
+                safety.release()
+                if type(presses_before) is int and safety.presses_sent == presses_before:
+                    safety.release_stroke_reservation(captured_before)
+                    strokes_started -= 1
+                    reacquire_before_input(captured_before, timing, interruption)
+                    continue
+                if DIAGNOSTICS:
+                    DIAGNOSTICS.event('interrupted_stroke_reconciling', shot_id=shot_id, reason=str(interruption))
             plan['performance'] = timing.summary()
             if observer:
                 observer.arm()
@@ -1954,22 +2638,25 @@ def run_hole(safety, sct, rect, reference, max_shots=15, one_shot=False, *, bunk
                     accuracy_trace=accuracy_trace))
                 DIAGNOSTICS.flush_meters(number)
                 DIAGNOSTICS.flush_console()
-                DIAGNOSTICS.event('accuracy_input_sent',shot=number,shot_id=shot_id,power=actual,
-                                  observed_power_pct=100*actual,retry_count=0,
-                                  duration_seconds=plan['performance'].get('stage_seconds', {}).get('execution'))
+                if interruption is None:
+                    DIAGNOSTICS.event('accuracy_input_sent',shot=number,shot_id=shot_id,power=actual,
+                                      observed_power_pct=100*actual,retry_count=0,
+                                      duration_seconds=plan['performance'].get('stage_seconds', {}).get('execution'))
             wait_limit=300 if state.get('game_context',{}).get('format') not in (None,'SOLO_STROKE') else 90
-            outcome, after = wait_until_next(safety, sct, rect, state,observer=observer,timeout=wait_limit)
+            try:
+                outcome, after = wait_until_next(safety, sct, rect, state,observer=observer,timeout=wait_limit)
+            except (RuntimeError, ScreenShotError, OSError) as exc:
+                if completing_round and DIAGNOSTICS:
+                    with preserve_failure('Retain unverified shot for learning', learning_event,
+                                          'finish_shot', shot_id, captured_before, None, actual, plan,
+                                          evidence={'outcome_unverified': str(exc)}):
+                        raise
+                raise
             if DIAGNOSTICS:
                 DIAGNOSTICS.shot_stage('post_shot_state_detected',hole=captured_before.get('hole'),
                                        shot=captured_before.get('shot'),stroke=captured_before.get('shot'),
                                        shot_id=shot_id,outcome=outcome,
                                        next_hole=(after or {}).get('hole'),next_shot=(after or {}).get('shot'))
-        finally:
-            if observer:
-                observer.close()
-                observer.save(number)
-            if DIAGNOSTICS:
-                DIAGNOSTICS.flush_meters(number)
         if observer is not None:
             collect_putt_evidence(observer, frame, captured_before, after, outcome)
         shot_capture=None
@@ -1992,14 +2679,23 @@ def run_hole(safety, sct, rect, reference, max_shots=15, one_shot=False, *, bunk
         diagnostic_state(f'shot_{number:02d}_result',log)
         if DIAGNOSTICS:
             DIAGNOSTICS.event('shot_verified',shot=number,outcome=outcome,after=after)
-            if (POWER_MODEL and after and after.get('fresh_stats')
-                    and (after.get('game_context') or {}).get('stats_owner') in (None,PLAYER)):
+            player_id = get_player()
+            if (actual is not None and POWER_MODEL and after and after.get('fresh_stats')
+                    and state.get('wind') is not None and state.get('elevation_ft') is not None
+                    and (after.get('game_context') or {}).get('stats_owner') in (None,player_id)):
                 after_context=after.get('game_context',{})
-                if (after_context.get('stats_owner')==PLAYER and after_context.get('confidence',{}).get('stats_owner',0)>=.85
-                        or after_context.get('format')=='SOLO_STROKE' and after_context.get('players')==[PLAYER]):
-                    state.get('game_context',{})['verified_stats_owner']=PLAYER
-                POWER_MODEL.record(POWER_OBSERVATIONS,state,after['fresh_stats'],actual,
-                                   DIAGNOSTICS.shot_id(number))
+                if (after_context.get('stats_owner')==player_id and after_context.get('confidence',{}).get('stats_owner',0)>=.85
+                        or after_context.get('format')=='SOLO_STROKE' and after_context.get('players')==[player_id]):
+                    state.get('game_context',{})['verified_stats_owner']=player_id
+                try:
+                    POWER_MODEL.record(POWER_OBSERVATIONS,state,after['fresh_stats'],actual,
+                                       DIAGNOSTICS.shot_id(number))
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    if not completing_round:
+                        raise
+                    DIAGNOSTICS.event('power_observation_failed', shot_id=shot_id, reason=str(exc))
+            if completing_round:
+                learning_event('begin_shot', DIAGNOSTICS.shot_id(number), captured_before, plan, POWER_MODEL)
             learning_event('finish_shot',DIAGNOSTICS.shot_id(number),captured_before,after,actual,plan,
                            evidence=dict(session_path=str(DIAGNOSTICS.path),
                                          source='controller stable result and existing shot/session logs',
@@ -2009,7 +2705,12 @@ def run_hole(safety, sct, rect, reference, max_shots=15, one_shot=False, *, bunk
             print('HOLE COMPLETION OBSERVED on screen.', flush=True)
             return 'complete'
         print('NEXT READY SHOT VERIFIED; reacquiring complete HUD before swing', flush=True)
+        if completing_round and after.get('lie') == 'BUNKER' and captured_before.get('lie') == 'BUNKER':
+            bunker_escape_attempts += 1
+        else:
+            bunker_escape_attempts = 0
         expected_next = {'hole': after.get('hole'), 'shot': after.get('shot')}
+        preinput_retries = 0
         next_context = after.get('game_context', {})
         verified_practice_transition = (next_context.get('practice_clock') is True
                                         and next_context.get('format') == 'SOLO_STROKE'
@@ -2053,12 +2754,18 @@ def main(argv=None):
     parser.add_argument('start_round', nargs='?', choices=('9',),
                         help='start a solo nine-hole round from hole 1, stroke 1')
     parser.add_argument('--countdown', type=int, default=8)
-    parser.add_argument('--max-shots', type=int, default=15)
+    parser.add_argument('--max-shots', type=int, help='per-hole cap, 0 disables (default: 15, or 0 with 9)')
     parser.add_argument('--max-seconds',type=int,help='run time cap, 0 disables (default: 900, or 0 with 9)')
-    parser.add_argument('--holes',type=int,help='verified single-player holes to play, 1..9 (default: 1)')
+    parser.add_argument('--holes',type=int,help='verified holes to play, 1..9 (default: 1)')
     parser.add_argument('--activate',action='store_true',help='raise the target application; verified title-bar click if Windows refuses focus')
     parser.add_argument('--solo-confirmed',action='store_true',
                         help='explicitly declare this run is a single-player game; still requires live player and swing verification')
+    parser.add_argument('--multiplayer',action='store_true',
+                        help='enable dynamic live multiplayer HUD verification for 2-4 player matches (any opponents)')
+    parser.add_argument('--players',type=int,choices=(2,3,4),default=4,
+                        help='expected multiplayer player count (2..4, default: 4)')
+    parser.add_argument('--multiplayer-format',choices=('STROKE_PLAY','MATCH_PLAY','SKINS'),default='STROKE_PLAY',
+                        help='multiplayer game format when --multiplayer is enabled (default: STROKE_PLAY)')
     parser.add_argument('--practice-shot-clock',type=int,choices=(0,60,90),default=None,
                         help='confirmed solo defaults to 90 seconds; use 60 to shorten or 0 to disable the practice clock')
     parser.add_argument('--resume-scorecard-hole',type=int,choices=range(1,19),default=None,
@@ -2073,20 +2780,32 @@ def main(argv=None):
                         help='use a matching recorded recovery to size a single bunker layup')
     args = parser.parse_args(argv)
     if args.start_round:
-        if (args.holes not in (None, 9) or args.one_shot
+        if (args.controlled_test or args.holes not in (None, 9) or args.one_shot or args.multiplayer
                 or args.resume_scorecard_hole is not None or args.resume_intro_hole is not None):
-            parser.error('9 starts at the first tee and cannot be combined with a different hole count, --one-shot, or resume options')
+            parser.error('9 starts a nine-hole round and cannot be combined with --controlled-test, a different hole count, --one-shot, --multiplayer, or resume options')
         args.holes = 9
         args.solo_confirmed = True
         args.activate = not (args.observe or args.check)
         if args.concede_feet is None:
             args.concede_feet = 0
+    if args.multiplayer and args.solo_confirmed:
+        parser.error('multiplayer cannot be combined with --solo-confirmed')
     if args.holes is None:
         args.holes = 1
+    if args.max_shots is None:
+        args.max_shots = 0 if args.start_round else 15
     if args.max_seconds is None:
-        args.max_seconds = 0 if args.start_round else 900
+        args.max_seconds = 0 if (args.start_round or args.multiplayer) else 900
+    explicit_practice_clock = args.practice_shot_clock is not None
+    completing_round_cli = bool(
+        not args.observe and not args.one_shot and not args.controlled_test
+        and (args.start_round or ((args.solo_confirmed or args.multiplayer) and args.holes > 1))
+    )
     args.practice_shot_clock=_practice_shot_clock_seconds(
-        args.practice_shot_clock,args.solo_confirmed)
+        args.practice_shot_clock,args.solo_confirmed and not completing_round_cli)
+    visual_clock_seconds = args.practice_shot_clock or (
+        90 if (args.solo_confirmed and not explicit_practice_clock) else (60 if args.multiplayer else 0)
+    )
     if args.bunker_calibration is not None and (not args.one_shot or not args.solo_confirmed
             or not 1<=args.bunker_calibration[0]<=18 or args.bunker_calibration[1]<1):
         parser.error('bunker-calibration requires --one-shot --solo-confirmed and a valid hole and stroke')
@@ -2099,8 +2818,8 @@ def main(argv=None):
     if args.resume_intro_hole is not None and (not args.solo_confirmed or args.observe or args.check or args.one_shot
                                              or args.resume_scorecard_hole is not None):
         parser.error('resume-intro-hole requires a confirmed solo round starting at the introduction')
-    if not 1<=args.holes<=9 or args.holes>1 and (not args.solo_confirmed or args.one_shot):
-        parser.error('holes must be 1..9; multiple holes require --solo-confirmed and cannot use --one-shot')
+    if not 1<=args.holes<=9 or args.holes>1 and (not (args.solo_confirmed or args.multiplayer) or args.one_shot):
+        parser.error('holes must be 1..9; multiple holes require --solo-confirmed or --multiplayer and cannot use --one-shot')
     if not 0<=args.observe_seconds<=3600 or args.observe_seconds and not args.observe:
         parser.error('observe-seconds must be 0..3600 and requires --observe')
     if args.concede_feet is not None and (not math.isfinite(args.concede_feet) or args.concede_feet<0):
@@ -2113,7 +2832,23 @@ def main(argv=None):
     rect=None
     status='stopped_unverified'
     final_data={}
+    cleanup_errors = []
+    exit_code = 0
     original_out,original_err=sys.stdout,sys.stderr
+
+    def cleanup(stage, action, *args, **kwargs):
+        try:
+            action(*args, **kwargs)
+        except Exception as exc:
+            cleanup_errors.append(cleanup_error(stage, exc))
+            cleanup_errors.extend(getattr(exc, '__notes__', ()))
+            return False
+        return True
+
+    def capture_stopped_frame():
+        with mss.MSS() as sct:
+            DIAGNOSTICS.image('stopped_frame', capture(sct, rect))
+
     try:
         setup()
         if not args.check:
@@ -2122,14 +2857,24 @@ def main(argv=None):
             sys.stderr=ConsoleLog(original_err,DIAGNOSTICS)
             print('Automatic diagnostics:',DIAGNOSTICS.path,flush=True)
         policy=GamePolicy.load(resolve_calibration_path(ROOT, 'game_policy.json'),override=args.concede_feet)
+        clock_overlay = None
         if not args.check:
+            if not args.observe and visual_clock_seconds and not os.environ.get('AUTOMATION_DISABLE_OVERLAY'):
+                clock_overlay = ShotClockOverlay()
+                clock_overlay.update(limit=visual_clock_seconds, status='Waiting for tee / shot...')
+                clock_overlay.start()
             def team_ready(frame):
                 h,w=frame.shape[:2]
                 local=dict(left=0,top=0,width=w,height=h)
                 return ready_meter(frame,local) is not None and swing_button(frame,local) is not None
             GAME=GameCoordinator(ContextObserver(ROOT,DIAGNOSTICS,policy=policy,
                               ready_reader=team_ready,solo_confirmed=args.solo_confirmed,
-                              practice_shot_seconds=args.practice_shot_clock),
+                              practice_shot_seconds=args.practice_shot_clock,
+                              clock_overlay=clock_overlay,
+                              visual_clock_seconds=visual_clock_seconds,
+                              multiplayer_confirmed=args.multiplayer,
+                              multiplayer_players=args.players,
+                              multiplayer_format=args.multiplayer_format),
                                  capture,shot_state,move_to,DIAGNOSTICS,
                                  target_visible=point_in_target_window,policy=policy,
                                  attempt_store=resolve_calibration_path(ROOT, 'concession_pending.json'),
@@ -2156,7 +2901,11 @@ def main(argv=None):
         print(f'Automation controller | {args.holes} {"hole" if args.holes == 1 else "holes"} | F9 emergency stop',
               flush=True)
         if args.start_round:
-            print('Starting tee required: open a Solo round in WGT at hole 1, stroke 1.', flush=True)
+            print('To start automation, open a Solo round at hole 1, stroke 1.', flush=True)
+        display = get_display_config()
+        print(f'Target display: {display["width"]}x{display["height"]} '
+              f'{"fullscreen" if display["fullscreen"] else "windowed"} (monitor {display["monitor"]})',
+              flush=True)
         print('Supported verified modes: '+', '.join(SUPPORTED_SHOT_MODES),flush=True)
         print(f'Opponent-putt concession threshold: {policy.concession_max_feet:g} FT (0 disables)',flush=True)
         if reference is not None:
@@ -2171,8 +2920,10 @@ def main(argv=None):
                 print('SOLO user-attested path enabled for this run; screen checks still required.',flush=True)
             return 0
         if args.solo_confirmed:
-            print('SOLO USER-CONFIRMED MODE: only an independently visible Tigerwould52 HUD and ready swing/meter can enable input; any multiplayer evidence blocks play.',flush=True)
-        if not args.observe and not GAME.observer.layout_verified and not args.solo_confirmed:
+            print(f'SOLO USER-CONFIRMED MODE: only an independently visible {player_display_name(get_player())} HUD and ready swing/meter can enable input; any multiplayer evidence blocks play.',flush=True)
+        if args.multiplayer:
+            print(f'MULTIPLAYER DYNAMIC MODE ({args.players} players, {args.multiplayer_format}): swings only when {player_display_name(get_player())} owns the active row with ready controls and verified shot clock.',flush=True)
+        if not args.observe and not GAME.observer.layout_verified and not args.solo_confirmed and not args.multiplayer:
             raise RuntimeError('Game format/active-turn layout is uncalibrated. Use --observe --observe-seconds 60 '
                                'to collect local evidence before live play; no game input sent')
         if not args.observe:
@@ -2182,7 +2933,7 @@ def main(argv=None):
                 LEARNING=ShadowLearning(ROOT,session_id=DIAGNOSTICS.path.name)
                 learning_event('sync_existing')
                 learning_event('write_report')
-                print('Persistent learning: SHADOW ONLY; live decisions and bunker block unchanged.',flush=True)
+                print('Persistent learning is active. Model recommendations remain in shadow mode.',flush=True)
             except Exception as exc:
                 print('SHADOW LEARNING startup unavailable: '+str(exc),flush=True)
             if args.activate:
@@ -2199,14 +2950,36 @@ def main(argv=None):
                         raise KeyboardInterrupt('F9 emergency stop')
                     time.sleep(.1)
         should_activate = args.activate and not args.observe
-        hwnd = find_target_window(include_minimized=True) if should_activate else find_target_window()
-        with mss.MSS() as sct:
-            if should_activate:
-                activate_target_window(hwnd)
+        completing_round = bool(
+            not args.observe and not args.one_shot and not args.controlled_test
+            and (args.start_round or ((args.solo_confirmed or args.multiplayer) and args.holes > 1))
+        )
+        while True:
+            try:
+                hwnd = find_target_window(include_minimized=True) if should_activate else find_target_window()
+                if should_activate:
+                    activate_target_window(hwnd)
+            except (RuntimeError, OSError) as exc:
+                if not completing_round:
+                    raise
+                if key_down(F9):
+                    raise KeyboardInterrupt('F9 emergency stop') from exc
+                print(f'Waiting for the game window: {exc}', flush=True)
+                time.sleep(1)
+            else:
+                break
+        with ExitStack() as capture_cleanup:
             rect = rect_of(hwnd)
             if not args.observe:
                 safety = Safety(hwnd, rect)
+                safety.complete_round = completing_round
+                if completing_round:
+                    safety.deadline = time.perf_counter() + args.max_seconds if args.max_seconds else None
                 safety.start()
+            capture_session = RoundCapture(safety) if completing_round else mss.MSS()
+            sct = capture_session.__enter__()
+            capture_cleanup.enter_context(preserve_failure(
+                'Close screenshot capture', capture_session.__exit__, None, None, None))
             DIAGNOSTICS.screen_id=display_id(hwnd)
             diagnostic_state('initial_geometry',dict(rect=rect,foreground=(user32.GetForegroundWindow()==hwnd),
                                                     args=vars(args)),capture(sct,rect))
@@ -2239,11 +3012,10 @@ def main(argv=None):
                             reasons=['Target application is not foreground; live turn recheck skipped'])
                     else:
                         safety=Safety(hwnd,rect)
-                        safety.start()
-                        try:
+                        with preserve_failure('Close observation safety monitor', safety.close):
+                            safety.start()
                             turn_recheck=_read_only_turn_recheck(GAME,safety,sct,rect,state)
-                        finally:
-                            safety.close()
+                        safety = None
                         context=turn_recheck.pop('context',None)
                         if context is not None:
                             state['game_context']=context
@@ -2262,74 +3034,77 @@ def main(argv=None):
                 status='observed_only'
                 final_data=dict(input_sent=False,state=state,detection_checks=readings[-1]['checks'],
                                 detections_stable=detection['stable'],turn_recheck=turn_recheck)
-                return 0 if detection['stable'] and (
+                exit_code = 0 if detection['stable'] and (
                     turn_recheck is None or turn_recheck['allowed']) else 2
-            safety.deadline=time.perf_counter()+args.max_seconds if args.max_seconds else None
-            safety.check()
-            with clicklock_disabled():
-                expected_start = {'hole': 1, 'shot': 1} if args.start_round else None
-                if args.resume_scorecard_hole is not None:
-                    from round_manager import continue_to_tee
-                    tee = continue_to_tee(sys.modules[__name__],safety,sct,rect,args.resume_scorecard_hole)
-                    expected_start = dict(hole=tee['hole'], shot=tee['shot'])
-                if args.resume_intro_hole is not None:
-                    from round_manager import await_tee
-                    tee = await_tee(sys.modules[__name__],safety,sct,rect,args.resume_intro_hole,require_intro=True)
-                    expected_start = dict(hole=tee['hole'], shot=tee['shot'])
-                if args.holes>1:
-                    from round_manager import run_round
-                    final_data=run_round(sys.modules[__name__],safety,sct,rect,reference,args.holes,
-                                         args.max_shots,expected_start=expected_start)
-                    status='round_completion_verified'
-                else:
-                    options={'bunker_trial':args.bunker_calibration} if args.bunker_calibration is not None else {}
-                    if args.bunker_reference is not None:
-                        options['bunker_reference']=json.loads(args.bunker_reference.read_text(encoding='utf-8'))
-                    result=run_hole(safety, sct, rect, reference, args.max_shots, args.one_shot,
-                                    expected_start=expected_start, **options)
-                    status='hole_completion_verified' if result=='complete' else 'one_shot_verified'
-                    final_data=dict(outcome=result)
-        return 0
+            else:
+                if not completing_round:
+                    safety.deadline=time.perf_counter()+args.max_seconds if args.max_seconds else None
+                safety.check()
+                with clicklock_disabled():
+                    expected_start = {'hole': 1, 'shot': 1} if args.start_round else None
+                    if args.resume_scorecard_hole is not None:
+                        from round_manager import continue_to_tee
+                        tee = continue_to_tee(sys.modules[__name__],safety,sct,rect,args.resume_scorecard_hole)
+                        expected_start = dict(hole=tee['hole'], shot=tee['shot'])
+                    if args.resume_intro_hole is not None:
+                        from round_manager import await_tee
+                        tee = await_tee(sys.modules[__name__],safety,sct,rect,args.resume_intro_hole,require_intro=True)
+                        expected_start = dict(hole=tee['hole'], shot=tee['shot'])
+                    if args.holes>1:
+                        from round_manager import run_round
+                        final_data=run_round(sys.modules[__name__],safety,sct,rect,reference,args.holes,
+                                             args.max_shots,expected_start=expected_start)
+                        status='round_completion_verified'
+                    else:
+                        options={'bunker_trial':args.bunker_calibration} if args.bunker_calibration is not None else {}
+                        if args.bunker_reference is not None:
+                            options['bunker_reference']=json.loads(args.bunker_reference.read_text(encoding='utf-8'))
+                        result=run_hole(safety, sct, rect, reference, args.max_shots, args.one_shot,
+                                        expected_start=expected_start, **options)
+                        status='hole_completion_verified' if result=='complete' else 'one_shot_verified'
+                        final_data=dict(outcome=result)
     except KeyboardInterrupt as exc:
+        exit_code = 130
         final_data=dict(reason=diagnostic_text(str(exc)))
-        print('STOPPED:', final_data['reason'], flush=True)
-        return 130
+        cleanup_errors.extend(getattr(exc, '__notes__', ()))
+        cleanup('Report emergency stop', print, 'STOPPED:', final_data['reason'], flush=True)
     except Exception as exc:
+        exit_code = 1
         final_data=dict(reason=diagnostic_text(str(exc)),traceback=traceback.format_exc())
-        print(f"STOPPED: {final_data['reason']}", flush=True)
+        cleanup_errors.extend(getattr(exc, '__notes__', ()))
+        cleanup('Report controller failure', print, 'STOPPED:', final_data['reason'], flush=True)
         if not (args.check or args.observe):
-            print('Hole completion has not been verified.', flush=True)
-        return 1
+            cleanup('Report completion status', print, 'Hole completion has not been verified.', flush=True)
     finally:
+        cleanup_failed = False
         try:
+            if clock_overlay is not None:
+                cleanup('Close shot clock overlay', clock_overlay.close)
             if safety is not None:
-                safety.close()
-        finally:
+                cleanup_failed = not cleanup('Close safety monitor', safety.close)
             if controller_lock is not None:
-                controller_lock.close()
-        if LEARNING is not None:
+                if not cleanup('Release controller lock', controller_lock.close):
+                    cleanup_failed = True
+            if LEARNING is not None:
+                cleanup('Write learning report', learning_event, 'write_report')
+                cleanup('Close learning store', LEARNING.close)
+            if DIAGNOSTICS is not None:
+                if rect and status == 'stopped_unverified':
+                    cleanup('Capture stopped frame', capture_stopped_frame)
+                cleanup('Flush diagnostic meters', DIAGNOSTICS.flush_meters, 0)
+                if cleanup_errors:
+                    final_data['cleanup_errors'] = list(cleanup_errors)
+                if not cleanup('Close diagnostics', DIAGNOSTICS.close, status, **final_data):
+                    cleanup_failed = True
+        finally:
+            sys.stdout, sys.stderr = original_out, original_err
+            DIAGNOSTICS = LEARNING = POWER_MODEL = GAME = None
+        for error in cleanup_errors:
             try:
-                learning_event('write_report')
-                LEARNING.close()
-            except Exception as exc:
-                final_data['learning_close_error']=str(exc)
-            finally:
-                LEARNING=None
-        if DIAGNOSTICS:
-            try:
-                try:
-                    if rect and status=='stopped_unverified':
-                        with mss.MSS() as sct:
-                            DIAGNOSTICS.image('stopped_frame',capture(sct,rect))
-                    DIAGNOSTICS.flush_meters(0)
-                except Exception as exc:
-                    final_data['diagnostic_capture_error']=str(exc)
-                DIAGNOSTICS.close(status,**final_data)
-            finally:
-                sys.stdout,sys.stderr=original_out,original_err
-                DIAGNOSTICS=None
-        POWER_MODEL=None
-        GAME=None
+                print('CLEANUP:', error, file=original_err, flush=True)
+            except (OSError, ValueError):
+                break
+    return exit_code or int(cleanup_failed)
 
 
 expose_legacy_names(globals(), 'find_target_window', 'point_in_target_window',

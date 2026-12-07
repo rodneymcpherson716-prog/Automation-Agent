@@ -3,16 +3,16 @@ import unittest
 from unittest.mock import patch
 import cv2,numpy as np
 import execution_engine as live
+from fixture_support import load_replay_image
 
 PROJECT=Path(__file__).resolve().parent
 
 class PitchElevenTests(unittest.TestCase):
     def test_visible_eleven_yards_and_partly_overlapped_swing_circle(self):
         live.setup()
-        path=Path(__file__).with_name('pitch_eleven.png')
-        if not path.is_file():
-            path=PROJECT/'automation_debug/pitch_eleven_fixture_20261110.png'
-        f=cv2.imread(str(path));self.assertIsNotNone(f)
+        local=Path(__file__).with_name('pitch_eleven.png')
+        f=cv2.imread(str(local)) if local.is_file() else load_replay_image('pitch_eleven_fixture_20261110.png')
+        self.assertIsNotNone(f)
         h,w=f.shape[:2]
         with patch.object(live,'CALIBRATION',PROJECT/'automation_accuracy.json'),patch.object(live,'SWING_TEMPLATE',PROJECT/'swing_button.png'),patch.object(live,'send') as send:
             r=live.inspect_screen(f,dict(left=29,top=48,width=w,height=h))
@@ -40,10 +40,9 @@ class PitchElevenTests(unittest.TestCase):
 
     def test_uncertain_short_apex_is_unknown_not_truncated_37(self):
         live.setup()
-        path=Path(__file__).with_name('pitch_eleven.png')
-        if not path.is_file():
-            path=PROJECT/'automation_debug/pitch_eleven_fixture_20261110.png'
-        stats=live.shot_stats(cv2.imread(str(path)))
+        local=Path(__file__).with_name('pitch_eleven.png')
+        f=cv2.imread(str(local)) if local.is_file() else load_replay_image('pitch_eleven_fixture_20261110.png')
+        stats=live.shot_stats(f)
         self.assertIsNotNone(stats)
         self.assertEqual(stats['carry_yd'],.83)
         self.assertEqual(stats['roll_yd'],0)

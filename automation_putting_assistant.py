@@ -236,66 +236,71 @@ def read_putt():
     }
 
 
-print()
-print("=" * 60)
 expose_legacy_names(globals(), 'get_target_window', 'capture_target_window')
 
 
-print("AUTOMATION PUTTING ASSISTANT")
-print("=" * 60)
-print("CTRL+C to stop.")
-print()
+def main():
+    print()
+    print("=" * 60)
+    print("AUTOMATION PUTTING ASSISTANT")
+    print("=" * 60)
+    print("CTRL+C to stop.")
+    print()
 
-try:
+    try:
 
-    while True:
+        while True:
 
-        data = read_putt()
+            data = read_putt()
 
-        if data is None:
-            print(
-                "Waiting for the target application..."
+            if data is None:
+                print(
+                    "Waiting for the target application..."
+                )
+
+                time.sleep(1)
+                continue
+
+            distance = data["distance"]
+
+            if distance is None:
+                print(
+                    "Waiting for putting distance..."
+                )
+
+                time.sleep(
+                    SCAN_DELAY
+                )
+                continue
+
+            recommendation = calculate_putt(
+                distance,
+                data["elevation"],
+                data["green_speed"]
             )
 
-            time.sleep(1)
-            continue
-
-        distance = data["distance"]
-
-        if distance is None:
             print(
-                "Waiting for putting distance..."
+                f"distance="
+                f"{distance['value']} "
+                f"{distance['unit']} | "
+                f"elevation="
+                f"{data['elevation']} ft | "
+                f"green_speed="
+                f"{data['green_speed']} | "
+                f"recommended_playing_distance="
+                f"{recommendation} ft"
             )
 
             time.sleep(
                 SCAN_DELAY
             )
-            continue
 
-        recommendation = calculate_putt(
-            distance,
-            data["elevation"],
-            data["green_speed"]
-        )
-
+    except KeyboardInterrupt:
+        print()
         print(
-            f"distance="
-            f"{distance['value']} "
-            f"{distance['unit']} | "
-            f"elevation="
-            f"{data['elevation']} ft | "
-            f"green_speed="
-            f"{data['green_speed']} | "
-            f"recommended_playing_distance="
-            f"{recommendation} ft"
+            "Putting assistant stopped."
         )
 
-        time.sleep(
-            SCAN_DELAY
-        )
 
-except KeyboardInterrupt:
-    print()
-    print(
-        "Putting assistant stopped."
-    )
+if __name__ == "__main__":
+    main()

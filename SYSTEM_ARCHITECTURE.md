@@ -43,9 +43,24 @@ flowchart TD
 ## Error handling and recovery
 
 - F9 and focus or geometry checks can stop the controller during live execution. A stroke may have been consumed once release begins, so an interrupted swing stops the run. The next run reacquires current state.
+- During a completion run, an observation with no verified progress is marked `STUCK` after the caller's timeout, capped at 10 seconds. The controller refreshes vision up to three times, restarts observation without replaying input, then marks the state unresolved if another 15 seconds pass without progress. State detection logs `TARGET_UNAVAILABLE` and returns `None`; the round loop starts one fresh detection cycle, then stops clearly without input if state remains unresolved. Persistent capture loss and focus loss stop after 180 seconds. Unknown or stale state never authorizes a fallback stroke.
 - A shot attempt starts after the controller's turn wait. Earlier stops appear in the run log. A stop during an attempt before the swing phase is recorded as `blocked`. A stop after that phase begins is recorded as `unverified` until the transition has been verified. Confirmed input is logged separately.
 - Session events and shot artifacts are written before their audit index. If SQLite is locked or unavailable, the original files can be replayed. A log cut short by a crash can still contribute complete event lines and captures.
 - The 60-second alternate-shot clock is a turn budget. Outcome verification has its own timeout after input. [Clock details](AUTOMATION_PRACTICE_CLOCK.md)
+
+~~~mermaid
+flowchart TD
+    Start[Starting] --> Analyze[Analyze screen]
+    Analyze -->|Fresh verified state| Verify[Verify turn and controls]
+    Analyze -->|Vision lost| Vision[Reopen capture and refresh view]
+    Analyze -->|Focus lost during completion run| Focus[Restore verified game window]
+    Analyze -->|Focus lost outside completion run| Stop[Stop without input]
+    Vision --> Analyze
+    Focus --> Analyze
+    Verify -->|Checks pass| Continue[Continue current step]
+    Verify -->|Unknown, stale, or conflicting| Analyze
+    Analyze -->|Recovery exceeds 180 seconds| Stop
+~~~
 
 ## Putting evidence
 

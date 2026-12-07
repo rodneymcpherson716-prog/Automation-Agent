@@ -1,0 +1,19 @@
+{
+  "rect": {
+    "left": 29,
+    "top": 48,
+    "width": 1288,
+    "height": 728
+  },
+  "foreground": true,
+  "args": {
+    "check": false,
+    "observe": false,
+    "one_shot": false,
+    "controlled_test": true,
+    "countdown": 3,
+    "max_shots": 0,
+    "max_seconds": 0,
+    "activate": true
+  }
+}

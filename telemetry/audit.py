@@ -49,8 +49,12 @@ def _details(event):
     plan = event.get('plan') or {}
     if state:
         details.update(_fields(state, 'hole', 'mode', 'distance', 'lie'))
-        details.update(stroke=state.get('shot'), distance_unit=state.get('unit'),
-                       selected_club=state.get('club_name'))
+        if state.get('shot') is not None:
+            details['stroke'] = state.get('shot')
+        if state.get('unit') is not None:
+            details['distance_unit'] = state.get('unit')
+        if state.get('club_name') is not None:
+            details['selected_club'] = state.get('club_name')
         details['wind'] = _fields(state.get('wind') or {}, 'low_mph', 'high_mph',
                                   'screen_dx', 'screen_dy')
     if plan:

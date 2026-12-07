@@ -21,12 +21,21 @@ class Region:
 
 
 def _write(path, data):
+    import time
+
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
         temporary = Path(stream.name)
         stream.write(data)
     try:
-        temporary.replace(path)
+        for attempt in range(3):
+            try:
+                temporary.replace(path)
+                break
+            except PermissionError:
+                if attempt == 2:
+                    raise
+                time.sleep(0.02)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -40,12 +49,18 @@ class ProfileManager:
         if not self.path.exists():
             return {}
         data = json.loads(self.path.read_text(encoding='utf-8-sig'))
-        if data.get('schema') != 1:
+        if not isinstance(data, dict) or data.get('schema') != 1 or not isinstance(data.get('profiles'), dict):
             raise ValueError('Unknown screen calibration profile schema')
-        return {
-            tuple(map(int, key.split('x'))): {name: Region(**bounds) for name, bounds in regions.items()}
-            for key, regions in data['profiles'].items()
-        }
+        parsed = {}
+        for key, regions in data['profiles'].items():
+            parts = key.split('x') if isinstance(key, str) else []
+            if len(parts) != 2 or not isinstance(regions, dict):
+                raise ValueError(f'Invalid screen profile key: {key!r}')
+            w, h = int(parts[0]), int(parts[1])
+            if w < 1 or h < 1:
+                raise ValueError(f'Screen profile dimensions must be positive: {key!r}')
+            parsed[(w, h)] = {name: Region(**bounds) for name, bounds in regions.items()}
+        return parsed
 
     def save(self, width, height, regions):
         if width < 1 or height < 1 or any(region.x + region.w > width or region.y + region.h > height
@@ -66,13 +81,28 @@ class ProfileManager:
 
     @staticmethod
     def resolve(profiles, width, height):
+        if width < 1 or height < 1:
+            return {}
         if (width, height) in profiles:
             return dict(profiles[width, height])
-        compatible = [(w, h) for w, h in profiles if w * height == h * width]
+        target_ratio = width / height
+        compatible = [
+            (w, h) for w, h in profiles
+            if w > 0 and h > 0 and abs((w / h) - target_ratio) / target_ratio <= 0.025
+        ]
         if not compatible:
             return {}
-        source_width, source_height = min(compatible, key=lambda size: abs(size[0] - width))
-        scale = width / source_width
-        return {name: Region(round(b.x * scale), round(b.y * scale),
-                             max(1, round(b.w * scale)), max(1, round(b.h * scale)))
-                for name, b in profiles[source_width, source_height].items()}
+        source_width, source_height = min(
+            compatible,
+            key=lambda size: (abs((size[0] / size[1]) - target_ratio), abs(size[0] - width)),
+        )
+        scale_x = width / source_width
+        scale_y = height / source_height
+        resolved = {}
+        for name, b in profiles[source_width, source_height].items():
+            x = max(0, min(width - 1, round(b.x * scale_x)))
+            y = max(0, min(height - 1, round(b.y * scale_y)))
+            w = max(1, min(width - x, round(b.w * scale_x)))
+            h = max(1, min(height - y, round(b.h * scale_y)))
+            resolved[name] = Region(x, y, w, h)
+        return resolved

@@ -74,10 +74,17 @@ def _capture_putts(connection, run_id):
                 or not isinstance(remaining, dict) or remaining.get('unit') not in ('ft', 'yd')
                 or not _bounded(remaining.get('value'), 0, 1000)):
             remaining = None
+        target_distance = row['target_distance']
+        target_unit = row['target_unit']
+        if target_unit == 'ft' and _bounded(target_distance, .01, 1000):
+            distance_ft = target_distance
+        elif target_unit == 'yd' and _bounded(target_distance, .01, 1000):
+            distance_ft = round(target_distance * 3.0, 2)
+        else:
+            distance_ft = None
         putts[row['shot_id']] = dict(
             shot_id=row['shot_id'], run_id=row['run_id'], hole=row['hole'], stroke=row['stroke'],
-            distance_ft=row['target_distance'] if row['target_unit'] == 'ft'
-            and _bounded(row['target_distance'], .01, 1000) else None,
+            distance_ft=distance_ft,
             break_direction=break_direction,
             break_degrees=degrees if _bounded(degrees, -360, 360) else None,
             requested_power_fraction=row['requested_power_fraction'],

@@ -5,7 +5,7 @@ import itertools
 import json
 from pathlib import Path
 import unittest
-from fixture_support import historical_fixture
+from fixture_support import historical_fixture, load_replay_image, replay_run_dir
 from unittest.mock import Mock,patch
 import cv2
 import numpy as np
@@ -16,16 +16,16 @@ from round_manager import scorecard
 from runtime_compat import HISTORICAL_CONTROLLER
 
 ROOT=Path(__file__).parent
-RUN=ROOT/'automation_debug/runs/20261118_034307_26a058c3'
 RECT=dict(left=37,top=46,width=1288,height=728)
 
 class LiveSecondShotTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         live.setup()
-        paths=sorted(RUN.glob('post_shot_read_*.png'))
+        cls.run_dir=replay_run_dir('20261118_034307_26a058c3')
+        paths=sorted(cls.run_dir.glob('post_shot_read_*.png'))
         cls.frames=[cv2.imread(str(path)) for path in paths[-2:]]
-        cls.frame=cv2.imread(str(RUN/'stopped_frame.png'))
+        cls.frame=cv2.imread(str(cls.run_dir/'stopped_frame.png'))
 
     def test_actual_single_intact_label_requires_matching_independent_digit(self):
         self.assertEqual(live.read_stroke_glyphs(self.frame,['24D SHOT','2ND SHOT']),2)
@@ -51,9 +51,9 @@ class LiveSecondShotTests(unittest.TestCase):
             send.assert_not_called()
 
     def test_real_transition_with_real_context_observer_reaches_second_shot(self):
-        before=json.loads((RUN/'shot_01_plan.json').read_text())['state']
+        before=json.loads((self.run_dir/'shot_01_plan.json').read_text())['state']
         motion=Mock()
-        motion.report.return_value=json.loads((RUN/'shot_01_motion.json').read_text())
+        motion.report.return_value=json.loads((self.run_dir/'shot_01_motion.json').read_text())
         frames=itertools.cycle(self.frames)
         def ready(frame):
             return live.swing_button(frame,RECT) is not None and live.ready_meter(frame,RECT) is not None
@@ -94,7 +94,7 @@ class RealCompletionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         live.setup()
-        cls.frame=cv2.imread(str(ROOT/'automation_debug/runs/20261114_120517_84975c28/hole_01_stopped_frame.png'))
+        cls.frame=load_replay_image('runs/20261114_120517_84975c28/hole_01_stopped_frame.png')
 
     def test_real_completed_hole_scorecard_and_continue_are_verified(self):
         found=scorecard(self.frame,live.ocr_variants)

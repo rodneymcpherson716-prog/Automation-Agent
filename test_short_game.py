@@ -12,12 +12,10 @@ import numpy as np
 
 import execution_engine as live
 from automation_core import Meter
+from fixture_support import load_replay_image
 from vision_engine import PowerCalibration
 
 PROJECT=Path(__file__).resolve().parent
-FIXTURE=Path(__file__).with_name('short_game_live.png')
-if not FIXTURE.is_file():
-    FIXTURE=PROJECT/'automation_debug/short_game_fixture_20261110.png'
 
 
 def state(mode='CHIP',**changes):
@@ -30,7 +28,8 @@ def state(mode='CHIP',**changes):
 class ShortGameTests(unittest.TestCase):
     def test_latest_mss_putting_frame_preserves_decimal_distance_and_units(self):
         live.setup()
-        frame=cv2.imread(str(FIXTURE))
+        local=Path(__file__).with_name('short_game_live.png')
+        frame=cv2.imread(str(local)) if local.is_file() else load_replay_image('short_game_fixture_20261110.png')
         self.assertIsNotNone(frame)
         h,w=frame.shape[:2]
         with patch.object(live,'CALIBRATION',PROJECT/'automation_accuracy.json'), \

@@ -5,8 +5,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..')).TrimEnd('\')
 $archive = Join-Path $root 'archive'
-$gitPrefix = Join-Path $root '.git'
-$archivePrefix = $archive
+$excludedDirs = @('.git', '.venv', 'venv', 'archive', 'automation_debug', 'runtime_data', 'fixtures', 'baseline-v26')
+$excludedPrefixes = $excludedDirs | ForEach-Object { (Join-Path $root $_) + '\' }
 $excludedNames = @(
     'execution_engine.py',
     'start_agent.cmd',
@@ -14,22 +14,20 @@ $excludedNames = @(
 )
 
 $files = @(
-    Get-ChildItem -LiteralPath $root -Force -Recurse -File |
+    Get-ChildItem -LiteralPath $root -Force -Recurse -File -Attributes !ReparsePoint |
         Where-Object {
-            $inGit = $_.FullName.StartsWith(
-                $gitPrefix + '\',
-                [System.StringComparison]::OrdinalIgnoreCase
-            )
-            $inArchive = $_.FullName.StartsWith(
-                $archivePrefix + '\',
-                [System.StringComparison]::OrdinalIgnoreCase
-            )
+            $full = $_.FullName
+            $inExcluded = $false
+            foreach ($prefix in $excludedPrefixes) {
+                if ($full.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $inExcluded = $true
+                    break
+                }
+            }
             $matchesPattern = $_.Name -like '*.bak' -or
-                $_.Name -like '*backup*' -or
-                $_.Name -like 'before_*'
+                $_.Name -like '*backup*'
 
-            -not $inGit -and
-                -not $inArchive -and
+            -not $inExcluded -and
                 $_.Name -notin $excludedNames -and
                 $matchesPattern
         } |

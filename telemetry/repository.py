@@ -26,7 +26,10 @@ CREATE TABLE IF NOT EXISTS telemetry_events (
 
 
 def open_readonly(database):
-    connection = sqlite3.connect(Path(database).resolve().as_uri() + '?mode=ro', uri=True)
+    if str(database) == ':memory:':
+        connection = sqlite3.connect(':memory:', timeout=5.0)
+    else:
+        connection = sqlite3.connect(Path(database).resolve().as_uri() + '?mode=ro', uri=True, timeout=5.0)
     connection.row_factory = sqlite3.Row
     return connection
 
@@ -47,6 +50,14 @@ def append_events(connection, events: Iterable[TelemetryEvent]) -> int:
     connection.execute(
         'CREATE INDEX IF NOT EXISTS telemetry_events_type_time '
         'ON telemetry_events (event_type, occurred_at, event_id)'
+    )
+    connection.execute(
+        'CREATE INDEX IF NOT EXISTS telemetry_events_time '
+        'ON telemetry_events (occurred_at, event_id)'
+    )
+    connection.execute(
+        'CREATE INDEX IF NOT EXISTS telemetry_events_shot '
+        'ON telemetry_events (shot_id)'
     )
 
     def rows():
@@ -111,8 +122,10 @@ class TelemetryRepository:
 
     def append_many(self, events: Iterable[TelemetryEvent]) -> int:
         self.database.parent.mkdir(parents=True, exist_ok=True)
-        with closing(sqlite3.connect(self.database, timeout=.25)) as connection, connection:
-            return append_events(connection, events)
+        with closing(sqlite3.connect(self.database, timeout=5.0)) as connection:
+            connection.execute('PRAGMA journal_mode = WAL')
+            with connection:
+                return append_events(connection, events)
 
     def _insert(self, event, expected) -> bool:
         if not isinstance(event, expected):
@@ -155,10 +168,12 @@ class TelemetryRepository:
         return cast(list[ShotTelemetry], self._read(event_type='shot', newest_first=True,
                                                     limit=limit, missing_ok=True))
 
-    def get_recent_failures(self) -> list[ExecutionTelemetry]:
+    def get_recent_failures(self, limit: int | None = None) -> list[ExecutionTelemetry]:
         """Return explicitly failed executions, newest first."""
+        if limit is not None and (type(limit) is not int or limit < 0):
+            raise ValueError('limit must be a nonnegative integer')
         return cast(list[ExecutionTelemetry], self._read(event_type='execution', newest_first=True,
-                                                         failures_only=True, missing_ok=True))
+                                                         limit=limit, failures_only=True, missing_ok=True))
 
     def _read(self, *, missing_ok=False, **filters) -> list[TelemetryEvent]:
         if missing_ok and not self.database.exists():

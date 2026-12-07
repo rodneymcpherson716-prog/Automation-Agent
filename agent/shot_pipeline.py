@@ -4,22 +4,31 @@ from dataclasses import replace
 import math
 from time import perf_counter
 
+from agent.decision_engine import DecisionEngine
 from automation_core import plan_power
-from terrain_handler import bunker_power_estimate, is_bunker_state
+from terrain_handler import bunker_escape_plan, bunker_power_estimate, is_bunker_state
+
+
+DECISION_BUDGET_SECONDS = 10
 
 
 class ShotTiming:
-    def __init__(self, clock=perf_counter):
+    def __init__(self, clock=perf_counter, *, best_effort=False):
         self.clock = clock
+        self.best_effort = best_effort
         self.started = clock()
         self.swing_started = None
         self.stage_seconds = {}
 
     def require_decision_budget(self):
         now = self.clock()
-        if now - self.started >= 60:
-            raise RuntimeError('Decision exceeded its 60-second budget; stopped before swing')
+        if not self.best_effort and now - self.started >= DECISION_BUDGET_SECONDS:
+            raise RuntimeError(
+                f'Decision exceeded its {DECISION_BUDGET_SECONDS}-second budget; stopped before swing')
         return now
+
+    def out_of_analysis_time(self):
+        return self.clock() - self.started >= DECISION_BUDGET_SECONDS
 
     def before_swing(self):
         self.swing_started = self.require_decision_budget()
@@ -70,6 +79,56 @@ def build_plan(state, model):
         objective = 'APPROACH'
     plan.update(objective=objective, risk_level='LOW', expected_score=None,
                 spin=None, spin_advice=_spin_advice(state))
+    return plan
+
+
+def completion_plan(state, reason):
+    """Use the verified current club and avoid additional analysis before input."""
+    if is_bunker_state(state):
+        plan = bunker_escape_plan(state)
+    else:
+        ratio = plan_power(state, for_selection=True)
+        plan = dict(power=max(.025, ratio), model='selected-range completion fallback',
+                    objective='PUTT' if state.get('putt') else 'PROGRESS')
+    plan['fallback_reason'] = reason
+    return plan
+
+
+def ranked_completion_plan(state, model, timing):
+    if state.get('shot') == 1 and state.get('mode') == 'FULL' and state.get('lie') == 'TEE':
+        return build_plan(state, model)
+
+    def plan_candidate(observation, target):
+        strategy = {**(observation.get('strategy') or {}), 'target': target}
+        candidate = dict(observation, strategy=strategy)
+        if model is None:
+            candidate['distance'] = target
+            plan = build_plan(candidate, None)
+            plan['unclipped_power'] = target / observation['club_range']
+            return plan
+        return build_plan(candidate, model)
+
+    engine = DecisionEngine(plan_candidate, timing.out_of_analysis_time)
+    selected = engine.decide(state)
+    if timing.out_of_analysis_time():
+        return completion_plan(
+            state, f'decision time reached {DECISION_BUDGET_SECONDS} seconds while ranking shots')
+    if selected is None:
+        return build_plan(state, model)
+
+    plan = selected.plan
+    plan['strategy_target'] = selected.target
+    if selected.target < state['distance'] and plan['objective'] != 'RECOVERY':
+        plan['objective'] = 'LAYUP'
+    if selected.in_water:
+        plan['risk_level'] = 'HIGH'
+    elif selected.in_bunker:
+        plan['risk_level'] = 'MEDIUM'
+    plan['decision'] = dict(score=engine.evaluate_shot(selected),
+                            estimated_distance_to_pin_yd=selected.distance_to_pin,
+                            estimated_travel=selected.estimated_travel, travel_unit=state['unit'],
+                            estimated_water=selected.in_water, estimated_bunker=selected.in_bunker,
+                            estimated_green=selected.on_green)
     return plan
 
 

@@ -13,18 +13,29 @@ import vision_engine as obs
 import execution_engine as live
 from automation_core import detect_meter, meter_rect, yellow_power, green_front
 from context_manager import solo_header_layout
+from fixture_support import load_replay_image, replay_run_dir
 from runtime_compat import resolve_calibration_path
 
 FIXTURES=Path(__file__).resolve().parent
-LIVE_FIXTURE=Path(__file__).with_name('live_detection_fixture.png')
-if not LIVE_FIXTURE.is_file():
-    LIVE_FIXTURE=FIXTURES/'automation_debug/detection_fixture_20261110.png'
-APPROACH_FIXTURE=Path(__file__).with_name('approach_detection_fixture.png')
-if not APPROACH_FIXTURE.is_file():
-    APPROACH_FIXTURE=FIXTURES/'automation_debug/approach_detection_fixture_20261110.png'
-PITCH_FIXTURE=Path(__file__).with_name('pitch_detection_fixture.png')
-if not PITCH_FIXTURE.is_file():
-    PITCH_FIXTURE=FIXTURES/'automation_debug/pitch_detection_fixture_20261110.png'
+ROUND_START_FIXTURES=(
+    FIXTURES/'fixtures/round_start_282yd_frame1.png',
+    FIXTURES/'fixtures/round_start_282yd_frame2.png',
+)
+
+
+def _live_fixture():
+    local=Path(__file__).with_name('live_detection_fixture.png')
+    return cv2.imread(str(local)) if local.is_file() else load_replay_image('detection_fixture_20261110.png')
+
+
+def _approach_fixture():
+    local=Path(__file__).with_name('approach_detection_fixture.png')
+    return cv2.imread(str(local)) if local.is_file() else load_replay_image('approach_detection_fixture_20261110.png')
+
+
+def _pitch_fixture():
+    local=Path(__file__).with_name('pitch_detection_fixture.png')
+    return cv2.imread(str(local)) if local.is_file() else load_replay_image('pitch_detection_fixture_20261110.png')
 
 
 class CurrentScreenTests(unittest.TestCase):
@@ -33,7 +44,7 @@ class CurrentScreenTests(unittest.TestCase):
         live.setup()
 
     def test_live_meter_full_power_limit_is_outline_not_club_digits(self):
-        frame=cv2.imread(str(LIVE_FIXTURE))
+        frame=_live_fixture()
         self.assertIsNotNone(frame)
         h,w=frame.shape[:2]
         rect=dict(left=37,top=46,width=w,height=h)
@@ -58,7 +69,7 @@ class CurrentScreenTests(unittest.TestCase):
             self.assertEqual(result['status'],'detection_probe_only')
 
     def test_all_five_current_screen_detectors_and_coordinate_spaces(self):
-        frame=cv2.imread(str(LIVE_FIXTURE))
+        frame=_live_fixture()
         h,w=frame.shape[:2]
         rect=dict(left=37,top=46,width=w,height=h)
         with patch.object(live,'CALIBRATION',FIXTURES/'automation_accuracy.json'), \
@@ -100,7 +111,7 @@ class CurrentScreenTests(unittest.TestCase):
         self.assertIsNone(detect_meter(image))
 
     def test_translucent_approach_sign_and_wood_club_label(self):
-        frame=cv2.imread(str(APPROACH_FIXTURE))
+        frame=_approach_fixture()
         self.assertIsNotNone(frame)
         with patch.object(live,'CALIBRATION',FIXTURES/'automation_accuracy.json'), \
                 patch.object(live,'SWING_TEMPLATE',FIXTURES/'swing_button.png'):
@@ -114,8 +125,7 @@ class CurrentScreenTests(unittest.TestCase):
         self.assertTrue(reading['verified'],reading)
 
     def test_second_shot_badge_recovers_56_yards_from_leading_zero_ocr(self):
-        saved=FIXTURES/'automation_debug/runs/20261122_035206_b02b5cf1/stopped_frame.png'
-        frame=cv2.imread(str(saved))
+        frame=load_replay_image('runs/20261122_035206_b02b5cf1/stopped_frame.png')
         self.assertIsNotNone(frame)
         sign=(573,42,107,80)  # Coordinates from the live misread.
         self.assertEqual(live.read_sign_distance(frame,sign),live.Distance(56.,'yd'))
@@ -123,15 +133,14 @@ class CurrentScreenTests(unittest.TestCase):
             self.assertIsNone(live.read_sign_distance(frame,sign))
 
     def test_second_shot_badge_above_previous_search_boundary(self):
-        saved=FIXTURES/'automation_debug/runs/20261122_035806_aeadfc97/detection_read_1.png'
-        frame=cv2.imread(str(saved))
+        frame=load_replay_image('runs/20261122_035806_aeadfc97/detection_read_1.png')
         self.assertIsNotNone(frame)
         sign=live.find_distance_sign(frame)
         self.assertIsNotNone(sign)
         self.assertEqual(live.read_sign_distance(frame,sign),live.Distance(56.,'yd'))
 
     def test_pitch_badge_keeps_both_narrow_digits(self):
-        run=FIXTURES/'automation_debug/runs/20261122_220123_73ad5459'
+        run=replay_run_dir('20261122_220123_73ad5459')
         for name in ('hole_01_ready_wait_1.png','hole_01_stopped_frame.png'):
             with self.subTest(name=name):
                 frame=cv2.imread(str(run/name))
@@ -150,6 +159,77 @@ class CurrentScreenTests(unittest.TestCase):
         hidden_unit = badge.copy()
         hidden_unit[8:24, 43:58] = badge[22, 50]
         self.assertIsNone(live.read_sign_distance(hidden_unit, sign))
+
+    def test_compact_badge_unit_fallback_uses_top_row_and_rejects_erased_label(self):
+        badge = cv2.imread(str(FIXTURES/'fixtures/compact_tee_badge.png'))
+        self.assertIsNotNone(badge)
+        height, width = badge.shape[:2]
+        self.assertEqual(obs.compact_badge_yard_unit(badge, width), 'YDS')
+        hidden_unit = badge.copy()
+        hidden_unit[8:24, 43:58] = badge[22, 50]
+        self.assertIsNone(obs.compact_badge_yard_unit(hidden_unit, width))
+
+    def test_round_start_saved_frames_pass_live_readiness_and_stability_checks(self):
+        rect=dict(left=72,top=62,width=1217,height=688)
+        expected={'hole':1,'shot':1}
+        states=[]
+        with patch.object(live,'send') as send:
+            for path in ROUND_START_FIXTURES:
+                with self.subTest(path=path.name):
+                    frame=cv2.imread(str(path))
+                    self.assertIsNotNone(frame)
+                    state=live.shot_state(frame)
+                    self.assertEqual((state['distance'],state['unit']),(282,'yd'))
+                    self.assertEqual(state['elevation_ft'],-5)
+                    self.assertEqual((state['club_range'],state['club_unit']),(282,'yd'))
+                    self.assertEqual(
+                        live.readiness_problems(state,frame,rect,expected,optional_conditions=True),
+                        [],
+                    )
+                    states.append(state)
+            send.assert_not_called()
+        first_signature,first_wind=live.stable_ready_signature(states[0])
+        second_signature,second_wind=live.stable_ready_signature(states[1])
+        self.assertEqual(first_signature,second_signature)
+        self.assertLessEqual(np.linalg.norm(np.subtract(first_wind,second_wind)),.20)
+
+    def test_erased_target_yards_unit_does_not_fall_back_to_matching_driver_range(self):
+        frame=cv2.imread(str(ROUND_START_FIXTURES[0]))
+        self.assertIsNotNone(frame)
+        sign=live.find_distance_sign(frame)
+        self.assertIsNotNone(sign)
+        x,y,width,height=sign
+        badge=frame[y:y+height,x:x+width]
+        blank=badge[int(.08*width):int(.28*width),int(.54*width):int(.68*width)]
+        background=np.median(blank.reshape(-1,3),axis=0).astype(np.uint8)
+        erased=frame.copy()
+        erased[y+int(.06*width):y+int(.30*width),
+               x+int(.68*width):x+int(.99*width)]=background
+        rect=dict(left=72,top=62,width=1217,height=688)
+        with patch.object(live,'send') as send:
+            state=live.shot_state(erased)
+            problems=live.readiness_problems(state,erased,rect,{'hole':1,'shot':1},
+                                             optional_conditions=True)
+            send.assert_not_called()
+        self.assertIsNone(state['distance'])
+        self.assertIsNone(state['unit'])
+        self.assertEqual((state['club_range'],state['club_unit']),(282,'yd'))
+        self.assertIn('target distance/unit',problems)
+
+    def test_faded_200_yard_badge_cannot_be_read_as_two_yards(self):
+        frame = _approach_fixture()
+        self.assertIsNotNone(frame)
+        x, y, width, height = live.find_distance_sign(frame)
+        badge = frame[y:y+height, x:x+width].copy()
+        background = np.median(badge.reshape(-1, 3), axis=0)
+        digits = badge[int(.06*width):int(.39*width), 17:int(.74*width)]
+        digits[:] = np.clip(
+            background + (digits.astype(float)-background)*.6, 0, 255
+        ).astype(np.uint8)
+        self.assertNotEqual(
+            live.read_sign_distance(badge, (0, 0, width, height)),
+            live.Distance(2, 'yd'),
+        )
 
     def test_smaller_first_tee_hud_reads_the_badge_and_complete_club_label(self):
         frame = cv2.imread(str(FIXTURES/'fixtures/compact_first_tee_hud.png'))
@@ -173,12 +253,12 @@ class CurrentScreenTests(unittest.TestCase):
     def test_unit_glyph_fallback_rejects_uniform_and_missing_labels(self):
         self.assertIsNone(obs.unit_from_glyphs(np.zeros((16,18,3),np.uint8),61))
         self.assertIsNone(obs.unit_from_glyphs(np.full((16,18,3),150,np.uint8),61))
-        frame=cv2.imread(str(APPROACH_FIXTURE))
+        frame=_approach_fixture()
         self.assertEqual(obs.unit_from_glyphs(frame[182:198,752:770],61),'YDS')
         self.assertEqual(obs.unit_from_glyphs(frame[198:217,750:771],61),'FT')
 
     def test_occluded_pitch_target_is_not_replaced_with_hole_distance(self):
-        frame=cv2.imread(str(PITCH_FIXTURE))
+        frame=_pitch_fixture()
         with patch.object(live,'CALIBRATION',FIXTURES/'automation_accuracy.json'), \
                 patch.object(live,'SWING_TEMPLATE',FIXTURES/'swing_button.png'),patch.object(live,'send') as send:
             h,w=frame.shape[:2]
@@ -209,7 +289,7 @@ class ConditionTests(unittest.TestCase):
         self.assertIsNone(obs.parse_wind('11 13'))
 
     def test_saved_tee_conditions(self):
-        frame=cv2.imread(str(FIXTURES/'automation_debug/v48_before_shot_1.png'))
+        frame=load_replay_image('v48_before_shot_1.png')
         state=obs.read_conditions(frame,live.find_distance_sign(frame),live.ocr_variants,live.crop)
         self.assertEqual(state['elevation_ft'],-10,state)
         self.assertIsNotNone(state['wind'],state)
@@ -219,7 +299,7 @@ class ConditionTests(unittest.TestCase):
         self.assertEqual(state['green_speed'],10,state)
 
     def test_saved_putt_conditions(self):
-        frame=cv2.imread(str(FIXTURES/'automation_debug/v47_before_shot_1.png'))
+        frame=load_replay_image('v47_before_shot_1.png')
         state=obs.read_conditions(frame,live.find_distance_sign(frame),live.ocr_variants,live.crop)
         self.assertIsNotNone(state['elevation_ft'],state)
         self.assertAlmostEqual(state['elevation_ft'],-.05,msg=str(state))
@@ -227,7 +307,7 @@ class ConditionTests(unittest.TestCase):
         self.assertEqual(state['green_speed'],10,state)
 
     def test_second_shot_elevation_requires_visible_ft_glyph(self):
-        run=FIXTURES/'automation_debug/runs/20261118_151019_e9af04a8'
+        run=replay_run_dir('20261118_151019_e9af04a8')
         for name in ('hole_01_ready_wait_52.png','hole_01_ready_wait_99.png'):
             with self.subTest(frame=name):
                 frame=cv2.imread(str(run/name))
@@ -243,7 +323,7 @@ class ConditionTests(unittest.TestCase):
         self.assertIsNone(state['elevation_ft'],state)
 
     def test_live_hud_telemetry_keeps_ocr_and_parsed_measurements_together(self):
-        frame=cv2.imread(str(FIXTURES/'automation_debug/runs/20261118_151019_e9af04a8/hole_01_ready_wait_99.png'))
+        frame=load_replay_image('runs/20261118_151019_e9af04a8/hole_01_ready_wait_99.png')
         self.assertIsNotNone(frame)
         with tempfile.TemporaryDirectory() as folder:
             session=obs.Session(folder)
@@ -270,7 +350,7 @@ class ConditionTests(unittest.TestCase):
                 self.assertEqual(payload['timestamp'],event['timestamp'])
 
     def test_dim_tee_badge_reads_from_lower_edge_and_requires_visible_badge(self):
-        run=FIXTURES/'automation_debug/runs/20261120_060836_41a532b5'
+        run=replay_run_dir('20261120_060836_41a532b5')
         for name in ('hole_01_ready_wait_1.png','hole_01_ready_wait_62.png'):
             with self.subTest(frame=name):
                 frame=cv2.imread(str(run/name))

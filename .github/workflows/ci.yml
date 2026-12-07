@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  offline-tests:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+      - name: Byte-compile active modules
+        run: |
+          python -m compileall -q \
+            agent caddie database exceptions src telemetry vision \
+            automation_core.py automation_learning.py config.py context_manager.py \
+            environmental_evidence.py execution_engine.py game_state.py \
+            learning_data.py main.py manual_terrain_recorder.py \
+            multiplayer_hud.py round_manager.py runtime_compat.py \
+            shot_capture.py shot_store.py terrain_handler.py \
+            terrain_recording.py vision_engine.py
+      - name: Run deterministic offline regression suite with coverage
+        env:
+          AUTOMATION_DISABLE_LOCAL_DEBUG_FIXTURES: "1"
+        run: |
+          python -m coverage run run_offline_tests.py \
+            test_shot_pipeline \
+            test_calibration_profiles \
+            test_shot_capture \
+            test_runtime_compat \
+            test_telemetry \
+            test_database_transactions \
+            test_recommendations \
+            test_putt_evidence \
+            test_game_intelligence \
+            test_shot_clock \
+            test_repeated_hud_offline \
+            test_caption_focus \
+            test_driver_selection \
+            test_multiplayer_hud \
+            tests.unit.test_dynamic_multiplayer \
+            tests.unit.test_replay_isolation \
+            tests.unit.test_phase_zero_fixes \
+            tests.unit.test_phase_one_fixes \
+            tests.unit.test_phase_two_fixes
+          python -m coverage report
+          python -m coverage xml
+      - name: Lint and security scan
+        run: |
+          ruff check agent caddie database exceptions telemetry vision tests/unit
+          bandit -r agent caddie database exceptions telemetry vision -ll
+          pip-audit -r requirements.txt

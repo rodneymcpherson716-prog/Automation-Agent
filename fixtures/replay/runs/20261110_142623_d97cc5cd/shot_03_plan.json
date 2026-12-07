@@ -1,0 +1,145 @@
+{
+  "state": {
+    "distance": 143.0,
+    "unit": "yd",
+    "putt": false,
+    "distance_source": "floating_target",
+    "hole_distance": 143.0,
+    "hole_distance_unit": "yd",
+    "mode": "FULL",
+    "club_range": 166.0,
+    "club_unit": "yd",
+    "shot": 3,
+    "hole": 10,
+    "par": 5,
+    "complete": false,
+    "player": true,
+    "sign": [
+      673,
+      138,
+      76,
+      58
+    ],
+    "raw": {
+      "mode": [
+        "FULL\n",
+        "FULL\n"
+      ],
+      "club": [
+        "AI 166\nDKS YDS\n",
+        "KE\n",
+        "AI 166\nDNS YDS\n",
+        "AR\n"
+      ],
+      "club_range_number": [],
+      "club_range_unit": [],
+      "hole_distance": [
+        "143 VOS\n",
+        "143 VOS\n",
+        "143 VOS\n",
+        "143 VOS\n"
+      ],
+      "right": [
+        "TIGERWOULD52 \u2014\nWL 89 3RD SHOT E BE\n",
+        "TIGERWOULD52 .\nWW. 89 3RD SHOT E FV\n"
+      ],
+      "hole": "10.\n 10\n",
+      "par": "A AE\n PAR\n PARS\n PARS\n PAR5\n",
+      "shot": [
+        "3RD SHOT\n",
+        "3RD SHOT\n"
+      ]
+    },
+    "elevation_ft": 2.0,
+    "wind": {
+      "low_mph": 10,
+      "high_mph": 12,
+      "mean_mph": 11.0,
+      "screen_dx": 0.979,
+      "screen_dy": 0.204,
+      "heading_degrees": 101.8
+    },
+    "club_name": "5I",
+    "green_speed": 10.0,
+    "conditions_raw": {
+      "elevation": [
+        "AN\n",
+        "AN\n",
+        "AN\n",
+        "AN\n"
+      ],
+      "elevation_white": [
+        "ON\n",
+        "ON\n",
+        "ON\n",
+        "ON\n"
+      ],
+      "elevation_number": [
+        "2\n",
+        "2\n",
+        "2\n",
+        "2\n",
+        "2\n",
+        "2\n",
+        "2\n",
+        "2\n"
+      ],
+      "elevation_unit": [
+        "FT\n",
+        "FT\n",
+        "FT |\n",
+        "FT |\n",
+        "FT\n",
+        "FT\n",
+        "FT\n",
+        "FT\n"
+      ],
+      "wind": [
+        "10-12 MPH\n",
+        "10-12 MPH\n",
+        "10-12 MPH\n",
+        "10-12 MPH\n"
+      ],
+      "club_name": [
+        "OL\n",
+        "OL\n"
+      ],
+      "club_category": [
+        "IRONS\n",
+        "IRONS\n",
+        "IRONS\n",
+        "IROKS\n",
+        "IROKS\n",
+        "TRONS\n"
+      ],
+      "club_iron_row": [
+        "S|\n",
+        "S|\n",
+        "SL\n",
+        "5|\n",
+        "5|\n",
+        "SL\n"
+      ],
+      "green_speed": [
+        "GREEN SPEED: VERY FAST (10.0) %\n",
+        "GREEN SPEED: VERY FAST (10.0) Y\n"
+      ]
+    },
+    "distance_uncertainty": 0.0,
+    "distance_block_reason": null,
+    "target_hole_link": null,
+    "previous_stats": null
+  },
+  "plan": {
+    "power": 0.8751723293172691,
+    "unclipped_power": 0.8751723293172691,
+    "effective_distance": 145.279,
+    "model": "selected-range baseline",
+    "correction": "full baseline: elevation ft/3; 0.5% per mph along screen-top tailwind",
+    "legacy_rows_not_fitted": 7,
+    "crosswind_mph": 10.77,
+    "aim_adjustment": false,
+    "calibration_points": 0,
+    "clipped_to_full": false
+  }
+}

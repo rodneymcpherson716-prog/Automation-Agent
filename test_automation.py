@@ -15,7 +15,7 @@ import numpy as np
 
 import automation_core as core
 import execution_engine as live
-from fixture_support import TEST_STROKE, historical_fixture
+from fixture_support import TEST_STROKE, historical_fixture, load_replay_image, replay_run_dir
 from runtime_compat import resolve_calibration_path
 
 ROOT = Path(__file__).resolve().parent
@@ -92,7 +92,7 @@ class CoreTests(unittest.TestCase):
         self.assertIsNone(core.detect_meter(np.zeros((40, 1000, 3), dtype=np.uint8)))
 
     def test_real_pitch_meter_uses_visible_corners_when_one_border_extends(self):
-        run=FIXTURES/'automation_debug/runs/20261122_214328_9c21de5b'
+        run=replay_run_dir('20261122_214328_9c21de5b')
         frame=cv2.imread(str(run/'hole_01_post_shot_read_1795405653711724900.png'))
         self.assertIsNotNone(frame)
         height,width=frame.shape[:2]
@@ -162,7 +162,7 @@ class CoreTests(unittest.TestCase):
     def test_saved_screenshots_have_real_meter(self):
         for name in ('v48_before_shot_1.png', 'v47_before_shot_1.png'):
             with self.subTest(name=name):
-                frame = cv2.imread(str(FIXTURES/'automation_debug'/name))
+                frame = load_replay_image(name)
                 h, w = frame.shape[:2]
                 r = core.meter_rect(dict(left=0, top=0, width=w, height=h))
                 image = frame[r['top']:r['top']+r['height'], r['left']:r['left']+r['width']]
@@ -175,7 +175,7 @@ class CoreTests(unittest.TestCase):
     def test_real_saved_yellow_fill_expands_left_of_neutral(self):
         readings = []
         for name in ('power_check_5.png','power_check_15.png','power_check_30.png'):
-            frame = cv2.imread(str(FIXTURES/'automation_debug'/name))
+            frame = load_replay_image(name)
             meter = core.detect_meter(frame)
             self.assertIsNotNone(meter)
             self.assertAlmostEqual(meter.zero,535,delta=3)
@@ -188,7 +188,7 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(readings, sorted(readings))
 
     def test_real_saved_green_return_starts_at_released_yellow_edge(self):
-        image = cv2.imread(str(FIXTURES/'automation_debug/green_return_review.png'))
+        image = load_replay_image('green_return_review.png')
         # The existing producer writes 25 tiles of 850x60.
         self.assertEqual(image.shape[:2],(1500,850))
         first = image[:60]
@@ -212,7 +212,7 @@ class ScreenshotTests(unittest.TestCase):
         live.setup()
 
     def test_tee_sign_is_282_not_hole_length_527(self):
-        frame = cv2.imread(str(FIXTURES/'automation_debug/v48_before_shot_1.png'))
+        frame = load_replay_image('v48_before_shot_1.png')
         state = live.shot_state(frame)
         self.assertEqual(state['distance'], 282)
         self.assertEqual(state['unit'], 'yd')
@@ -226,7 +226,7 @@ class ScreenshotTests(unittest.TestCase):
         self.assertIsNotNone(live.swing_button(frame, r))
 
     def test_putt_sign_59_decimal_and_range_300_feet(self):
-        frame = cv2.imread(str(FIXTURES/'automation_debug/v47_before_shot_1.png'))
+        frame = load_replay_image('v47_before_shot_1.png')
         state = live.shot_state(frame)
         self.assertEqual(state['distance'], 5.9)
         self.assertEqual(state['unit'], 'ft')
@@ -239,6 +239,128 @@ class ScreenshotTests(unittest.TestCase):
         self.assertEqual(state['shot'],5,state['raw'])
 
 class RuntimeTests(unittest.TestCase):
+    def test_round_recovers_the_same_window_between_strokes(self):
+        rect = {'left': 0}
+        safety = live.Safety(42, rect)
+        safety.complete_round = True
+        with (patch.object(live, 'user32') as api, patch.object(live, 'key_down', return_value=False),
+              patch.object(live, 'rect_of', return_value=rect),
+              patch.object(live.time, 'sleep'),
+              patch.object(live, 'activate_target_window', side_effect=[RuntimeError('focus denied'), None]) as restore):
+            api.GetForegroundWindow.side_effect = [12, 42]
+            api.IsIconic.return_value = False
+            safety.check()
+        self.assertEqual([call.args for call in restore.call_args_list], [(42,), (42,)])
+
+    def test_round_focus_recovery_stops_after_bounded_retries(self):
+        safety = live.Safety(42, {})
+        safety.complete_round = True
+        now = [0.]
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        with (patch.object(live, 'user32') as api, patch.object(live, 'key_down', return_value=False),
+              patch.object(live, 'activate_target_window'), patch.object(live.time, 'perf_counter', side_effect=lambda: now[0]),
+              patch.object(live.time, 'sleep', side_effect=sleep)):
+            api.GetForegroundWindow.return_value = 12
+            api.IsIconic.return_value = False
+            with self.assertRaisesRegex(RuntimeError, 'could not be restored within 180 seconds'):
+                safety.check()
+        self.assertTrue(safety.stopped.is_set())
+
+    def test_vision_refresh_clicks_only_the_verified_game_caption(self):
+        safety = live.Safety(42, {})
+        safety.complete_round = True
+        with (patch.object(safety, 'check') as check, patch.object(live, 'click_target_titlebar') as click):
+            safety.recover_vision('HUD unreadable')
+        click.assert_called_once_with(42)
+        self.assertEqual(check.call_count, 2)
+        self.assertEqual(safety.focus_generation, 1)
+
+    def test_round_capture_discards_blank_frame_and_reopens_mss(self):
+        safety = Mock(stroke_in_progress=False)
+        blank, readable = Mock(), Mock()
+        blank.grab.return_value = np.zeros((8, 8, 4), dtype=np.uint8)
+        blank.grab.return_value[:, :, 3] = 255  # Opacity alone is not usable vision.
+        readable.grab.return_value = np.ones((8, 8, 4), dtype=np.uint8)
+        with patch.object(live.mss, 'MSS', side_effect=[blank, readable]):
+            with live.RoundCapture(safety) as source:
+                frame = live.capture(source, {})
+        safety.recover_vision.assert_called_once_with('Game capture unavailable')
+        blank.close.assert_called_once()
+        readable.close.assert_called_once()
+        self.assertEqual(frame.shape, (8, 8, 3))
+
+    def test_round_capture_leaves_an_active_stroke_to_reconciliation(self):
+        safety = Mock(stroke_in_progress=True)
+        broken = Mock()
+        broken.grab.side_effect = live.ScreenShotError('capture unavailable')
+        with patch.object(live.mss, 'MSS', return_value=broken):
+            with live.RoundCapture(safety) as source:
+                with self.assertRaises(live.ScreenShotError):
+                    source.grab({})
+        safety.recover_vision.assert_not_called()
+        broken.close.assert_called_once()
+
+    def test_round_capture_stops_after_bounded_retries_when_vision_stays_lost(self):
+        safety = Mock(stroke_in_progress=False)
+        safety.wait.side_effect = lambda seconds: setattr(self, 'now', self.now + seconds)
+        broken = Mock()
+        broken.grab.side_effect = live.ScreenShotError('capture unavailable')
+        self.now = 0.
+        with (patch.object(live.mss, 'MSS', return_value=broken),
+              patch('agent.round_recovery.time.perf_counter', side_effect=lambda: self.now)):
+            with live.RoundCapture(safety) as source:
+                with self.assertRaisesRegex(RuntimeError, 'unavailable for 180 seconds'):
+                    source.grab({})
+        self.assertGreaterEqual(safety.recover_vision.call_count, 180)
+
+    def test_f9_interrupts_round_capture_recovery_before_reopening(self):
+        safety = Mock(stroke_in_progress=False)
+        safety.recover_vision.side_effect = KeyboardInterrupt('F9 emergency stop')
+        broken = Mock()
+        broken.grab.side_effect = live.ScreenShotError('capture unavailable')
+        with patch.object(live.mss, 'MSS', return_value=broken) as open_capture:
+            with live.RoundCapture(safety) as source:
+                with self.assertRaisesRegex(KeyboardInterrupt, 'F9 emergency stop'):
+                    source.grab({})
+        open_capture.assert_called_once()
+        broken.close.assert_called_once()
+
+    def test_round_refreshes_controls_after_focus_recovery_before_press(self):
+        safety = live.Safety(42, {})
+        safety.complete_round = True
+        with (patch.object(live, 'user32') as api, patch.object(live, 'key_down', return_value=False),
+              patch.object(live, 'rect_of', return_value={}), patch.object(live, 'activate_target_window'),
+              patch.object(live, 'send') as send):
+            api.GetForegroundWindow.side_effect = [12, 42]
+            api.IsIconic.return_value = False
+            with self.assertRaisesRegex(live.RoundFocusInterrupted, 'refresh the controls'):
+                safety.press()
+        send.assert_not_called()
+
+    def test_round_interrupts_a_stroke_before_restoring_focus(self):
+        safety = live.Safety(42, {})
+        safety.complete_round = safety.stroke_in_progress = safety.pressed = True
+        with (patch.object(live, 'user32') as api, patch.object(live, 'key_down', return_value=False),
+              patch.object(live, 'mouse_up') as release, patch.object(live, 'activate_target_window') as restore):
+            api.GetForegroundWindow.return_value = 12
+            with self.assertRaises(live.RoundFocusInterrupted):
+                safety.check()
+        self.assertFalse(safety.pressed)
+        release.assert_called_once()
+        restore.assert_not_called()
+
+    def test_capture_retries_a_transient_mss_failure(self):
+        raw = np.zeros((10, 10, 4), dtype=np.uint8)
+        source = Mock()
+        source.grab.side_effect = [live.ScreenShotError('capture unavailable'), raw]
+        with patch.object(live.time, 'sleep'):
+            frame = live.capture(source, {})
+        self.assertEqual(frame.shape, (10, 10, 3))
+        self.assertEqual(source.grab.call_count, 2)
+
     def test_windows_input_layout(self):
         if sys.platform == 'win32':
             self.assertEqual(ctypes.sizeof(live.INPUT), 40 if ctypes.sizeof(ctypes.c_void_p)==8 else 28)
@@ -251,7 +373,8 @@ class RuntimeTests(unittest.TestCase):
     def test_f9_is_latched_and_releases_pressed_button(self):
         s = live.Safety(10, {})
         s.pressed = True
-        with patch.object(live, 'key_down', return_value=True), patch.object(live, 'mouse_up') as up:
+        with patch.object(live, 'key_down', side_effect=lambda key: key == live.F9), \
+                patch.object(live, 'mouse_up') as up:
             with self.assertRaises(KeyboardInterrupt):
                 s.check()
             self.assertTrue(s.stopped.is_set())
@@ -275,14 +398,15 @@ class RuntimeTests(unittest.TestCase):
 
     def test_emergency_watcher_releases_while_main_thread_is_busy(self):
         s=live.Safety(10,{'left':0})
-        with patch.object(live,'key_down',return_value=False) as key, \
+        f9 = False
+        with patch.object(live,'key_down',side_effect=lambda key: key == live.F9 and f9), \
                 patch.object(live,'user32') as u, patch.object(live,'rect_of',return_value={'left':0}), \
                 patch.object(live,'mouse_up') as up:
             u.GetForegroundWindow.return_value=10
             u.IsIconic.return_value=False
             s.start()
             s.pressed=True
-            key.return_value=True
+            f9 = True
             self.assertTrue(s.stopped.wait(.5))
             s.close()
             up.assert_called_once()
@@ -375,6 +499,24 @@ class RuntimeTests(unittest.TestCase):
                                     core.detect_meter(band()),ref)
         safety.press.assert_called_once()
         safety.release.assert_called_once()
+
+    def test_accuracy_interrupt_survives_release_and_trace_errors(self):
+        safety = Mock()
+        safety.wait.side_effect = KeyboardInterrupt('F9 emergency stop')
+        safety.release.side_effect = RuntimeError('release unverified')
+        ref = core.StrokeReference.from_data(json.loads(TEST_STROKE.read_text()))
+        with TemporaryDirectory() as folder:
+            blocked = Path(folder)/'file'
+            blocked.touch()
+            with patch.object(live,'capture',return_value=band()), \
+                    patch.object(live,'green_front',return_value=700), \
+                    patch.object(core.AccuracyTracker,'update',return_value=True), patch.object(live,'DEBUG',blocked):
+                with self.assertRaisesRegex(KeyboardInterrupt, 'F9 emergency stop') as stopped:
+                    live.accuracy_click(safety, None, dict(left=0, top=0, width=1288, height=728),
+                                        core.detect_meter(band()), ref)
+        self.assertIn('Release accuracy click: RuntimeError: release unverified', stopped.exception.__notes__)
+        self.assertTrue(any(note.startswith('Save accuracy trace: FileExistsError:')
+                            for note in stopped.exception.__notes__))
 
     def test_simulated_hole_reaches_putting_then_completion(self):
         self.check_simulated_hole(practice_clock=False)

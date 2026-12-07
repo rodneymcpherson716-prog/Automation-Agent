@@ -1,0 +1,344 @@
+{
+  "state": {
+    "distance": 282.0,
+    "unit": "yd",
+    "putt": false,
+    "distance_source": "floating_target",
+    "hole_distance": 527.0,
+    "hole_distance_unit": "yd",
+    "mode": "FULL",
+    "club_range": 282.0,
+    "club_unit": "yd",
+    "shot": 1,
+    "hole": 10,
+    "par": 5,
+    "complete": false,
+    "player": true,
+    "sign": [
+      664,
+      89,
+      60,
+      46
+    ],
+    "raw": {
+      "mode": [
+        "FULL\n",
+        "FULL\n"
+      ],
+      "club": [
+        "OD 282\nVER YOS\n",
+        "=\n",
+        "OD 282\nVER YDS\n",
+        "00 282\n"
+      ],
+      "club_range_number": [],
+      "club_range_unit": [],
+      "putter_range_evidence": null,
+      "hole_distance": [
+        "527105 |\n",
+        "527105 |\n",
+        "527 0S |\n",
+        "527 0S |\n"
+      ],
+      "right": [
+        "TIGERWOULD52 F Z:\nTIG 89 IST SHOT E +\n",
+        "TIGERWOULD52 F =\nTI 89 IST SHOT E \u201cNV\n"
+      ],
+      "player_header": [],
+      "hole": "10.\n 10\n",
+      "par": "A AE\n PAR\n PARS\n PARS\n PAR5\n",
+      "shot": [
+        "IST SHOT\n",
+        "IST SHOT\n"
+      ]
+    },
+    "elevation_ft": -10.0,
+    "wind": {
+      "low_mph": 13,
+      "high_mph": 15,
+      "mean_mph": 14.0,
+      "screen_dx": 0.7474,
+      "screen_dy": -0.6644,
+      "heading_degrees": 48.4
+    },
+    "club_name": "9.0D",
+    "green_speed": 10.0,
+    "conditions_raw": {
+      "elevation": [
+        "105\n",
+        "105\n",
+        "105\n",
+        "105\n"
+      ],
+      "elevation_white": [
+        "=\n",
+        "=\n",
+        "=\n",
+        "=\n"
+      ],
+      "elevation_number": [
+        "10\n",
+        "10\n",
+        "10\n",
+        "10\n",
+        "10\n",
+        "10\n",
+        "10\n",
+        "10\n"
+      ],
+      "elevation_unit": [
+        "FT|\n",
+        "FT|\n",
+        "FT |\n",
+        "FT |\n",
+        "RT\n",
+        "RT\n",
+        "=T\n",
+        "=T\n"
+      ],
+      "wind": [
+        "13-15 MEX\n",
+        "13-15 MEX\n",
+        "13-15 MPH\n",
+        "13-15 MPH\n"
+      ],
+      "club_name": [
+        "",
+        ""
+      ],
+      "club_category": [
+        "DRIVER\n",
+        "DRIVER\n",
+        "DRIVER\n",
+        "DRIVER\n",
+        "DRIVER\n",
+        "\u201cDRIVER\n"
+      ],
+      "club_name_wide": [
+        "-/  9.0D\n",
+        "-/  9.0D\n",
+        "\u201cF  9,0D\n",
+        "\u201cF  9,0D\n"
+      ],
+      "green_speed": [
+        "| GREEN SPEED: VERY FAST(O0.0) AN\n",
+        "| GREEH SPEED: VERYFAST(O0.0) ALM\n"
+      ],
+      "green_speed_number": [
+        "ST (10.0)\n",
+        "ST (10.0)\n",
+        "5 (0.0)\n",
+        "5 (0.0)\n"
+      ]
+    },
+    "distance_uncertainty": 0.0,
+    "distance_block_reason": null,
+    "target_hole_link": null,
+    "captured_at": 17745.1765257,
+    "game_context": {
+      "observed_at": 17747.0604763,
+      "observed_at_utc": "2026-11-18T09:43:42.976307+00:00",
+      "layout_verified": false,
+      "confidence": {
+        "lie": 0.96
+      },
+      "raw": {
+        "lie": [
+          {
+            "text": "TEE",
+            "confidence": 96.0,
+            "words": [
+              {
+                "text": "TEE",
+                "confidence": 96.0,
+                "rect": [
+                  296,
+                  23,
+                  36,
+                  22
+                ]
+              }
+            ],
+            "region": "lie"
+          },
+          {
+            "text": "TEE",
+            "confidence": 96.0,
+            "words": [
+              {
+                "text": "TEE",
+                "confidence": 96.0,
+                "rect": [
+                  296,
+                  23,
+                  36,
+                  22
+                ]
+              }
+            ],
+            "region": "lie"
+          }
+        ],
+        "watch_banner": [
+          {
+            "text": "a a",
+            "confidence": 29.0,
+            "words": [
+              {
+                "text": "a",
+                "confidence": 31.0,
+                "rect": [
+                  3,
+                  3,
+                  80,
+                  38
+                ]
+              },
+              {
+                "text": "a",
+                "confidence": 29.0,
+                "rect": [
+                  166,
+                  5,
+                  83,
+                  34
+                ]
+              }
+            ],
+            "region": "watch_banner"
+          },
+          {
+            "text": "[ PRA wl",
+            "confidence": 18.0,
+            "words": [
+              {
+                "text": "[",
+                "confidence": 43.0,
+                "rect": [
+                  205,
+                  24,
+                  2,
+                  15
+                ]
+              },
+              {
+                "text": "PRA",
+                "confidence": 18.0,
+                "rect": [
+                  219,
+                  23,
+                  46,
+                  15
+                ]
+              },
+              {
+                "text": "wl",
+                "confidence": 18.0,
+                "rect": [
+                  250,
+                  22,
+                  15,
+                  21
+                ]
+              }
+            ],
+            "region": "watch_banner"
+          }
+        ]
+      },
+      "stable_frames": 6,
+      "lie": "TEE",
+      "solo_evidence": {
+        "user_confirmed": true,
+        "player_header_visible": true,
+        "swing_and_meter_visible": true,
+        "multiplayer_conflicts_absent": true
+      },
+      "format": "SOLO_STROKE",
+      "players": [
+        "tigerwould52"
+      ],
+      "active_player": "tigerwould52",
+      "ball_owner": "tigerwould52",
+      "turn_state": "OWN_READY",
+      "ready_controls": true,
+      "solo_session_confirmed": true,
+      "source": "solo_user_confirmed_live_hud",
+      "turn_limit": 90,
+      "turn_limit_source": "simulated solo practice clock; not a visible multiplayer timer",
+      "practice_clock": true,
+      "timer_deadline": 17812.6971674,
+      "concede_control": null,
+      "permission": {
+        "allowed": true,
+        "reasons": [],
+        "format": "SOLO_STROKE",
+        "active_player": "tigerwould52",
+        "teammate": null,
+        "opponents": []
+      },
+      "concession": {
+        "eligible": false,
+        "reasons": [
+          "required concession facts lack verified OCR confidence",
+          "WGT concession/turn layout not calibrated",
+          "format does not verify putt concessions",
+          "opposing ball owner unverified",
+          "opponent active putt/ball ownership unverified",
+          "opponent putt exceeds the configured threshold or distance is unverified",
+          "automatic concessions disabled by zero threshold",
+          "ball on the putting green unverified",
+          "actual Concede Putt control uncalibrated or unreadable"
+        ],
+        "owner": null,
+        "feet": null,
+        "threshold_feet": 0.0,
+        "action": "wait",
+        "format": "SOLO_STROKE"
+      },
+      "policy": {
+        "concession_max_feet": 0.0
+      },
+      "observed_turn_order": [
+        {
+          "hole": 10,
+          "shot": 1,
+          "player": "tigerwould52",
+          "team": null
+        }
+      ]
+    },
+    "lie": "TEE",
+    "lie_percent": null,
+    "lie_loss_percent": null,
+    "verified_hazards": [],
+    "strategy": {
+      "target": 282.0,
+      "tee_full_power": true,
+      "aim_adjustment": false,
+      "hazards_verified": false,
+      "lie_verified": true,
+      "reasons": [
+        "hazard corridor unverified; no hazard-avoidance claim",
+        "user policy: 100% on a verified first tee shot"
+      ]
+    },
+    "previous_stats": null
+  },
+  "plan": {
+    "power": 1.0,
+    "unclipped_power": 0.9422214089834515,
+    "effective_distance": 265.706,
+    "model": "selected-range baseline",
+    "correction": "full baseline: elevation ft/3; 0.5% per mph along screen-top tailwind",
+    "legacy_rows_not_fitted": 7,
+    "crosswind_mph": 10.46,
+    "aim_adjustment": false,
+    "calibration_points": 0,
+    "clipped_to_full": false,
+    "tee_full_power": true,
+    "strategy_target": 282.0,
+    "lie": "TEE",
+    "policy": "100% verified first tee shot"
+  }
+}

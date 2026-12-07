@@ -2,7 +2,7 @@
 
 CREATE TABLE IF NOT EXISTS courses (
     id INTEGER PRIMARY KEY,
-    name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    name TEXT NOT NULL COLLATE NOCASE UNIQUE CHECK (length(trim(name)) > 0),
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 
 CREATE TABLE IF NOT EXISTS clubs (
     id INTEGER PRIMARY KEY,
-    name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    name TEXT NOT NULL COLLATE NOCASE UNIQUE CHECK (length(trim(name)) > 0),
     category TEXT,
     max_distance REAL CHECK (max_distance > 0),
     max_distance_unit TEXT CHECK (max_distance_unit IN ('yd', 'ft')),
@@ -47,7 +47,7 @@ CREATE TABLE IF NOT EXISTS wind_conditions (
     id INTEGER PRIMARY KEY,
     speed REAL CHECK (speed >= 0),
     low_mph REAL CHECK (low_mph >= 0),
-    high_mph REAL CHECK (high_mph >= low_mph),
+    high_mph REAL CHECK (high_mph >= 0 AND (low_mph IS NULL OR high_mph >= low_mph)),
     direction TEXT,
     direction_reference TEXT CHECK (direction_reference IN ('screen', 'course')),
     screen_dx REAL CHECK (screen_dx BETWEEN -1 AND 1),
@@ -73,7 +73,7 @@ CREATE TABLE IF NOT EXISTS shots (
     elevation_change REAL, -- feet
     lie TEXT,
     lie_low_percent REAL CHECK (lie_low_percent BETWEEN 0 AND 100),
-    lie_high_percent REAL CHECK (lie_high_percent BETWEEN lie_low_percent AND 100),
+    lie_high_percent REAL CHECK (lie_high_percent BETWEEN 0 AND 100 AND (lie_low_percent IS NULL OR lie_high_percent >= lie_low_percent)),
     club_range REAL CHECK (club_range > 0),
     club_range_unit TEXT CHECK (club_range_unit IN ('yd', 'ft')),
     requested_power_percent REAL CHECK (requested_power_percent BETWEEN 0 AND 100),
@@ -152,10 +152,20 @@ CREATE TABLE IF NOT EXISTS user_stats (
 
 CREATE INDEX IF NOT EXISTS ix_shots_session_hole ON shots (session_id, hole_number, stroke);
 
+CREATE INDEX IF NOT EXISTS ix_shots_club ON shots (club_id);
+
+CREATE INDEX IF NOT EXISTS ix_shots_hole ON shots (hole_id);
+
+CREATE INDEX IF NOT EXISTS ix_shots_wind ON shots (wind_id);
+
 CREATE INDEX IF NOT EXISTS ix_shots_target ON shots (target_unit, target_distance);
 
 CREATE INDEX IF NOT EXISTS ix_recommendations_shot ON recommendations (shot_id);
 
+CREATE INDEX IF NOT EXISTS ix_recommendations_confidence ON recommendations (confidence);
+
 CREATE INDEX IF NOT EXISTS ix_agent_events_session_time ON agent_events (session_id, created_at);
+
+CREATE INDEX IF NOT EXISTS ix_user_stats_session ON user_stats (session_id);
 
 CREATE INDEX IF NOT EXISTS ix_user_stats_history ON user_stats (username, captured_at);

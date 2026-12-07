@@ -7,19 +7,17 @@ import cv2
 import numpy as np
 import execution_engine as live
 from context_manager import ContextObserver,GameCoordinator,solo_header_layout
-from fixture_support import historical_fixture
+from fixture_support import historical_fixture, load_replay_image
 from runtime_compat import resolve_calibration_path
 
 ROOT=Path(__file__).resolve().parent
-FIXTURE=Path(__file__).with_name('solo_tee.png')
-if not FIXTURE.is_file():
-    FIXTURE=ROOT/'automation_debug/solo_profile_tee_20261111.png'
 
 class SoloProfileTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         live.setup()
-        cls.frame=cv2.imread(str(FIXTURE))
+        local=Path(__file__).with_name('solo_tee.png')
+        cls.frame=cv2.imread(str(local)) if local.is_file() else load_replay_image('solo_profile_tee_20261111.png')
         def ready(frame):
             h,w=frame.shape[:2]
             rect=dict(left=0,top=0,width=w,height=h)
@@ -64,7 +62,7 @@ class SoloProfileTests(unittest.TestCase):
         observer=self.observer();observer.regions={}
         for n in (0,14,28,57,71,79):
             with self.subTest(frame=n):
-                frame=cv2.imread(str(ROOT/f'automation_debug/multiplayer_20261111_070215/frame_{n:03d}.png'))
+                frame=load_replay_image(f'multiplayer_20261111_070215/frame_{n:03d}.png')
                 self.assertFalse(solo_header_layout(frame))
                 self.assertIsNotNone(observer.read_hud(frame))
                 c=observer.observe(frame,dict(player=True,hole=2,shot=1),now=100+n)

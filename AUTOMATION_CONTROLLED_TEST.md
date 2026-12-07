@@ -1,8 +1,8 @@
 # Controlled automation test — November 11, 2026
 
-The controller remains `execution_engine.py`. The November 10 backup and its
-native drag, release, accuracy, emergency-stop and motion code are preserved.
-The backup SHA-256 is
+The controller remains `execution_engine.py`. The [November 10 reference](archive/automation_one_hole_v48_backup_nov10.py)
+records the original drag, release, accuracy, emergency-stop and motion code.
+The SHA-256 of the original backup in Git history is
 `6439dec84234c6a4b73d55bddb6d35ded649242fd9150df920c5cbfd8abdc626`.
 
 ## Current calibration
@@ -25,7 +25,7 @@ that their live screen readers are calibrated.
 The application’s AS badge means All Square, a match score. It is never used alone as an
 Alternate Shot format detector. Score changes to 1 UP/1 DN are supported by
 reading the player names, teams and highlighted actor independently.
-[Official rules](https://www.wgt.com/help-flash.aspx)
+[USGA match play terminology](https://www.usga.org/content/usga/home-page/articles/2025/09/match-play-terms-know.html)
 
 Real saved tee and second-shot screens are replayed offline. The opening shot
 requires explicit double dashes on all four stroke counters and ready controls;

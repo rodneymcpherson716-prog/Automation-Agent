@@ -13,6 +13,24 @@ A Python automation framework demonstrating computer vision, workflow orchestrat
 
 The telemetry demo shows how the controller's decisions can be reviewed after a run. It includes a blocked bunker shot, a holed putt, a verified miss, and a putt whose outcome could not be verified.
 
+## Verify in 60 seconds (for reviewers & recruiters)
+
+No target application, Windows desktop, or Tesseract installation is required to verify that the core framework works.
+
+- **Zero-install check (Python 3.11+ stdlib only, ~10s):** replays synthetic telemetry fixtures into a temporary SQLite database, verifies the fail-closed safety guard and putt analytics, and runs 21 stdlib unit tests:
+
+~~~powershell
+python scripts/recruiter_demo.py --stdlib-only
+~~~
+
+- **Full CI offline regression suite (~40s after `pip install -r requirements.txt`):** runs 181 tests across 19 suites (shot planning, vision/HUD parsing, multiplayer turn arbitration, focus recovery, and telemetry) with Win32 input and screen capture hard-blocked at the boundary (`0` native input attempts):
+
+~~~powershell
+python scripts/recruiter_demo.py --full
+~~~
+
+See the full [Offline Verification & Demo Summary](docs/DEMO_VERIFICATION.md) for sample output, test scope, GitHub Actions CI details (Python 3.11–3.13, `ruff`, `bandit`, `pip-audit`), and an optional live demo recording checklist.
+
 ## Try the offline demo
 
 From the repository root, use Python 3.11 or later. The demo uses the Python standard library and synthetic evidence.
@@ -88,8 +106,8 @@ flowchart LR
     Audit --> Reports[SQLite and reports]
 ~~~
 
-- **Vision and calibration** use MSS captures, OpenCV, Tesseract OCR, and saved references for HUD and meter readings.
-- **Execution controls** check turn ownership, focus, window geometry, and shot readiness. F9 stops the live controller. An interrupted swing requires fresh verification.
+- **Vision and calibration** use MSS captures, OpenCV, parallel Tesseract OCR (`OMP_THREAD_LIMIT=1` with worker-pool HUD extraction), and saved references for HUD and meter readings. Display and player settings live in [`config.py`](config.py) (`AUTOMATION_PLAYER`, `AUTOMATION_DISPLAY_WIDTH`, `AUTOMATION_DISPLAY_HEIGHT`, `AUTOMATION_DISPLAY_MONITOR`, `AUTOMATION_DISPLAY_FULLSCREEN`), defaulting to 1920 x 1080 on monitor 2 across both maximized windowed and borderless fullscreen layouts (with automatic title-bar crop normalization, native screen-space meter tracking, and proportional 16:9 scaling for windowed layouts such as 1288 x 728).
+- **Execution controls** check turn ownership, focus, window geometry, and shot readiness. F9 stops the live controller immediately. An interrupted swing requires fresh verification. Reusable vision and Win32 control modules (including the non-focus-stealing visual 90-second shot clock overlay) live under [`src/automation_agent/`](src/automation_agent/).
 - **Decision audit** links shot plans, blocks, input milestones, and result evidence by shot ID. Replay recovers the SQLite index from run files.
 - **Putt diagnostics** report make rates and sample counts around 5, 10, and 20 feet. Break and miss direction are reported when verified evidence is available.
 
@@ -103,13 +121,36 @@ python -m venv .venv
 .\start_agent.cmd --check
 ~~~
 
-Open a Solo nine-hole round in WGT and leave the game at hole 1, stroke 1. Run this from the repository root.
+To start a fresh nine-hole Solo round from hole 1, stroke 1, run:
 
 ~~~powershell
 .\start_agent.cmd 9
 ~~~
 
-The launcher brings WGT forward and verifies the first tee before playing. Keep WGT in the foreground and press F9 to stop.
+To resume a Solo round mid-round (or play a specific number of remaining holes from your current shot or open hole-intro screen), pass `--holes <N> --solo-confirmed --activate`:
+
+~~~powershell
+.\start_agent.cmd --holes 4 --solo-confirmed --activate
+~~~
+
+To play a live 2-to-4 player multiplayer match (against any opponents) using dynamic HUD turn detection (`DynamicMultiplayerHudReader`), live `:SS` shot-clock reading, watching-banner vetoing, fast-path opponent polling, and focus recovery during multi-hole rounds, pass `--multiplayer --players <2|3|4>` (and optionally `--multiplayer-format {STROKE_PLAY,MATCH_PLAY,SKINS}`):
+
+~~~powershell
+.\start_agent.cmd --multiplayer --players 4 --holes 9 --activate
+~~~
+
+Both multi-hole Solo and Multiplayer modes bring the game window forward, display a non-focus-stealing 90-second visual shot clock overlay on monitor 1 that resets on every shot, and prioritize finishing the round cleanly (in Solo mode, pass `--practice-shot-clock 60` or `90` to enforce a strict simulated shot clock). Live vision handles stippled putt badges, Championship/Very Fast green speeds (e.g. `13.0`), 4-player team green/gold usernames, double-digit scores, and automatic hole-intro Continue detection. A verified bunker lie can use a bounded wedge escape, and a verified extra-stroke advance is recorded and played from the new position. If observation makes no verified progress, it marks the stage `STUCK`, refreshes vision up to three times, and restarts observation without repeating input. If progress still cannot be verified, completion-mode state detection logs `TARGET_UNAVAILABLE` and returns `None`; the round loop starts one fresh detection cycle, then stops clearly if state remains unresolved.
+
+To run the full deterministic offline test suite (no live game window, no native input, and no local debug fixtures required):
+
+~~~powershell
+$env:AUTOMATION_DISABLE_LOCAL_DEBUG_FIXTURES='1'
+.\.venv\Scripts\python.exe -B run_offline_tests.py
+~~~
+
+When the current aim is verified to point at the pin, the planner ranks executable power choices by avoiding verified water, then bunkers, then estimated remaining yardage; its existing surface-weighted score is a tie-breaker, not a prediction of the final score. The planner uses the selected club and current aim.
+
+The controller restores focus to the same game window, reopens failed or blank screen captures, and retries unreadable controls through fresh screenshots. When it refreshes focus by clicking, it uses the verified game title bar. After an interrupted stroke it keeps observing the HUD for an advance before swinging again. It still requires verified ownership, geometry, and controls. Press F9 to stop.
 
 With the golf window visible, `.\start_agent.cmd --observe` reads the HUD without sending input or needing a manual stroke recording. Add `--solo-confirmed` to perform the controller's fresh, read-only Solo turn check; the target window must remain in the foreground, and any unmet permission is reported as blocked without sending input. If `--check` reports a missing stroke recording, run the following command, focus the game, and perform one manual stroke with its accuracy click. Then rerun `--check`.
 
@@ -117,7 +158,7 @@ With the golf window visible, `.\start_agent.cmd --observe` reads the HUD withou
 .\.venv\Scripts\python.exe -m vision.calibration.stroke
 ~~~
 
-Use `--timeout 120` when you need a longer window to switch focus and begin. Keep WGT in the foreground from the meter press through the accuracy click.
+Use `--timeout 120` when you need a longer window to switch focus and begin. When recording a stroke for automation, keep the game window in the foreground from the meter press through the accuracy click.
 
 The [controlled test guide](AUTOMATION_CONTROLLED_TEST.md) describes format calibration and live safeguards. The [shot clock notes](AUTOMATION_PRACTICE_CLOCK.md) describe the 60-second alternate-shot budget and 90-second default simulated solo clock.
 

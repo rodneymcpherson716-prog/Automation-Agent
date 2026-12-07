@@ -1,6 +1,6 @@
 -r database/requirements.txt
-mss
-numpy
-opencv-python
-Pillow
-pytesseract
+mss>=10.0.0,<11
+numpy>=2.0.0,<3
+opencv-python>=4.10.0,<6
+Pillow>=11.0.0,<14
+pytesseract>=0.3.13,<0.4

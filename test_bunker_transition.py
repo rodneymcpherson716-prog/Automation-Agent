@@ -5,23 +5,27 @@ from unittest.mock import Mock,patch
 import cv2
 import numpy as np
 import execution_engine as live
+from fixture_support import load_replay_image, replay_run_dir
 from vision_engine import PowerCalibration
 
 PROJECT=Path(__file__).resolve().parent
-FIXTURE=Path(__file__).with_name('bunker.png')
-if not FIXTURE.is_file():
-    FIXTURE=PROJECT/'automation_debug/bunker_transition_fixture_20261110.png'
 
 class BunkerTransitionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         live.setup()
-        cls.frame=cv2.imread(str(FIXTURE))
+
+    def _frame(self):
+        local = Path(__file__).with_name('bunker.png')
+        if local.is_file():
+            return cv2.imread(str(local))
+        return load_replay_image('bunker_transition_fixture_20261110.png')
 
     def test_actual_player_name_and_birdie_label_verify_stroke_four(self):
-        h,w=self.frame.shape[:2]
+        frame = self._frame()
+        h,w=frame.shape[:2]
         with patch.object(live,'CALIBRATION',PROJECT/'automation_accuracy.json'),patch.object(live,'SWING_TEMPLATE',PROJECT/'swing_button.png'),patch.object(live,'send') as send:
-            r=live.inspect_screen(self.frame,dict(left=29,top=48,width=w,height=h))
+            r=live.inspect_screen(frame,dict(left=29,top=48,width=w,height=h))
         s=r['state']
         self.assertTrue(s['player'],s)
         self.assertEqual(s['shot'],4,s)
@@ -32,7 +36,7 @@ class BunkerTransitionTests(unittest.TestCase):
         send.assert_not_called()
 
     def test_replay_logged_third_shot_timeout_recovers_ready_fourth_shot(self):
-        run=PROJECT/'automation_debug/runs/20261110_142623_d97cc5cd'
+        run=replay_run_dir('20261110_142623_d97cc5cd')
         paths=sorted(run.glob('post_shot_read_*.png'))[-2:]
         self.assertEqual(len(paths),2)
         frames=[cv2.imread(str(path)) for path in paths]
@@ -60,7 +64,7 @@ class BunkerTransitionTests(unittest.TestCase):
         self.assertFalse(known)
 
     def test_actual_fresh_shot_statistics_preserve_decimals_and_zero_spin(self):
-        stats=live.shot_stats(self.frame)
+        stats=live.shot_stats(self._frame())
         self.assertIsNotNone(stats)
         self.assertEqual(stats['carry_yd'],126.22)
         self.assertEqual(stats['roll_yd'],7.87)

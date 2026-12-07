@@ -13,6 +13,7 @@ import re
 import time
 import uuid
 
+from config import get_player
 from runtime_compat import resolve_calibration_path
 
 
@@ -100,12 +101,13 @@ def read_manual_stats_patch(patch, ocr):
 def local_solo(snapshot):
     state, context = snapshot['state'], snapshot['context']
     evidence = context.get('solo_evidence') or {}
+    player = get_player()
     return (state.get('player') is True and snapshot.get('ready') is True
             and context.get('format') == 'SOLO_STROKE'
             and context.get('source') == 'solo_user_confirmed_live_hud'
-            and context.get('players') == ['tigerwould52']
-            and context.get('active_player') == 'tigerwould52'
-            and context.get('ball_owner') == 'tigerwould52'
+            and context.get('players') == [player]
+            and context.get('active_player') == player
+            and context.get('ball_owner') == player
             and context.get('turn_state') == 'OWN_READY'
             and context.get('ready_controls') is True
             and context.get('solo_session_confirmed') is True
@@ -195,8 +197,11 @@ class ManualBunkerStore:
             if not numeric(stamp, now-self.max_age, now):
                 raise ValueError('Capture is stale, future-dated or missing its time')
             evidence = snapshot.get('evidence') or {}
-            path = (self.root / evidence.get('path', '')).resolve()
-            allowed = self.root/'automation_debug/manual_bunker'
+            rel_path = evidence.get('path', '')
+            if not isinstance(rel_path, str) or not rel_path:
+                raise ValueError('Capture evidence missing, changed or outside the manual evidence folder')
+            path = (self.root / rel_path).resolve()
+            allowed = (self.root / 'automation_debug/manual_bunker').resolve()
             if (not path.is_relative_to(allowed) or not path.is_file()
                     or hashlib.sha256(path.read_bytes()).hexdigest() != evidence.get('sha256')):
                 raise ValueError('Capture evidence missing, changed or outside the manual evidence folder')
@@ -231,7 +236,13 @@ class ManualBunkerStore:
         pending = self.pending()
         if not pending:
             raise ValueError('No pending BEFORE capture; do not reconstruct a missing setup')
-        result_path = self.folder/'records'/(pending['id'] + '.json')
+        record_id = pending.get('id')
+        if not isinstance(record_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', record_id):
+            raise ValueError('Stored pending capture id is invalid')
+        records_dir = (self.folder / 'records').resolve()
+        result_path = (records_dir / f'{record_id}.json').resolve()
+        if not result_path.is_relative_to(records_dir):
+            raise ValueError('Result path escapes manual bunker records folder')
         if result_path.is_file():  # Recover a crash after commit without making a duplicate.
             pending['status'] = 'recorded'
             atomic_json(self.pending_path, pending)
@@ -270,7 +281,7 @@ class ManualBunkerStore:
                       measurement_verified=attribution_verified and not missing,
                       attribution_verified=attribution_verified,
                       attribution_method='user attestation + two local HUD reads + one stroke increment + changed Shot Stats',
-                      motion_evidence=None, owner='tigerwould52' if attribution_verified else None,
+                      motion_evidence=None, owner=get_player() if attribution_verified else None,
                       fields=fields, field_verified={k: v is not None for k, v in fields.items()},
                       missing_fields=missing, rejection_reasons=reasons,
                       total_yd=round(fields['carry_yd']+fields['roll_yd'], 2) if (
@@ -295,6 +306,12 @@ class ManualBunkerStore:
         pending = self.pending()
         if pending:
             pending['status'] = 'discarded'
-            archive = self.folder/'discarded'/(pending['id'] + '.json')
+            record_id = pending.get('id')
+            if not isinstance(record_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', record_id):
+                raise ValueError('Stored pending capture id is invalid')
+            discarded_dir = (self.folder / 'discarded').resolve()
+            archive = (discarded_dir / f'{record_id}.json').resolve()
+            if not archive.is_relative_to(discarded_dir):
+                raise ValueError('Archive path escapes manual bunker discarded folder')
             atomic_json(archive, pending)
             atomic_json(self.pending_path, pending)

@@ -5,9 +5,12 @@ Without names, discover test_*.py in this workspace. Never launch the game.
 """
 from contextlib import ExitStack
 from pathlib import Path
+import os
 import sys
 import unittest
 from unittest.mock import patch
+
+os.environ.setdefault('AUTOMATION_DISABLE_OVERLAY', '1')
 
 import execution_engine as live
 
@@ -32,7 +35,8 @@ def main(names=()):
         guards.enter_context(patch.object(live.mss, 'mss', return_value=OfflineCapture()))
         guards.enter_context(patch.object(live.mss, 'MSS', return_value=OfflineCapture()))
         if live.user32 is not None:
-            for name in ('SendInput', 'mouse_event', 'keybd_event', 'SetCursorPos', 'SetForegroundWindow'):
+            for name in ('SendInput', 'mouse_event', 'keybd_event', 'SetCursorPos',
+                         'SetForegroundWindow', 'ShowWindowAsync', 'SystemParametersInfoW'):
                 guards.enter_context(patch.object(live.user32, name, side_effect=forbidden(name)))
         loader = unittest.TestLoader()
         suite = (loader.loadTestsFromNames(names) if names else

@@ -264,7 +264,7 @@ class ShadowLearning:
         except (ValueError, np.linalg.LinAlgError) as exc:
             report['reasons'].append(str(exc))
         with self.db:
-            self.db.execute('INSERT INTO models VALUES (?,?,?,?,?)',
+            self.db.execute('INSERT OR IGNORE INTO models VALUES (?,?,?,?,?)',
                             (version, group, utc_now(), int(report['status'] == 'accepted_shadow'), _json(report)))
             if report['status'] == 'accepted_shadow':
                 self.db.execute('INSERT OR REPLACE INTO champions VALUES (?,?)', (group, version))
@@ -300,7 +300,10 @@ class ShadowLearning:
         if not number(target, .01, 1000):
             result['abstentions'].append('target unverified')
             return result
-        candidates = dict(self.options.get((state.get('hole'), state.get('shot')), {}))
+        candidates = {
+            key: deepcopy(value)
+            for key, value in self.options.get((state.get('hole'), state.get('shot')), {}).items()
+        }
         if group_key(state):
             candidates[group_key(state)] = compact_state(state)
         c = state.get('game_context') or {}
@@ -329,8 +332,8 @@ class ShadowLearning:
                 roll_envelope = champion['params']['roll_envelope']
                 hazard_envelope = band+roll_envelope
                 safe_target = target
-                for hazard in hazards:
-                    if target+hazard_envelope >= hazard['start'] and target-hazard_envelope <= hazard['end']:
+                for hazard in sorted(hazards, key=lambda h: h['start'], reverse=True):
+                    if safe_target+hazard_envelope >= hazard['start'] and safe_target-hazard_envelope <= hazard['end']:
                         safe_target = min(safe_target, max(.01, hazard['start']-max(10., hazard_envelope)))
                 power = inverse(champion['params'], option, safe_target)
                 predicted = forward(champion['params'], dict(option, distance=safe_target), power)
@@ -364,12 +367,13 @@ class ShadowLearning:
             query['lie'] = None
         recommendation = self.recommend(state) if verified_lie(state) else dict(
             mode='shadow_only', live_control_allowed=False, selected=None, abstentions=['lie unverified'])
+        plan = plan if isinstance(plan, dict) else {}
         champion = self.champion(group_key(query)) if group_key(query) else None
         prediction = None
-        if champion:
+        if champion and plan.get('power') is not None:
             try:
                 prediction = forward(champion['params'], query, plan['power'])
-            except (ValueError, KeyError):
+            except (ValueError, KeyError, TypeError):
                 pass
         descriptor = baseline_descriptor(plan, calibration, state)
         snapshot = dict(id=shot_id, session_id=self.session_id, state=query,
@@ -451,6 +455,9 @@ class ShadowLearning:
         for path in sorted((resolve_calibration_path(self.root, 'manual_bunker') / 'records').glob('*.json')):
             try:
                 payload = json.loads(path.read_text(encoding='utf-8-sig'))
+                manual_id = 'manual:' + str(payload.get('id') or '')
+                if payload.get('id') and self.db.execute('SELECT 1 FROM shots WHERE id=?', (manual_id,)).fetchone():
+                    continue
                 if payload.get('kind') == 'manual_bunker_shot' and payload.get('measurement_verified') is not True:
                     excluded = dict(id='manual:'+payload['id'], session_id='manual-day:'+payload['recorded_at_utc'][:10],
                         source='manual partial, not promoted', state={}, group=None, eligible=False,

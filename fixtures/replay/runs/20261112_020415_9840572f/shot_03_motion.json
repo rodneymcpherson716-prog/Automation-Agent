@@ -1,0 +1,9 @@
+{
+  "scene_motion_observed": true,
+  "scene_motion_frames": 36,
+  "peak_changed_fraction": 0.6623,
+  "samples": 619,
+  "moving_ball_candidate_tracked": true,
+  "note": "A bright candidate alone is not proof of a shot; require a stable game-state advance.",
+  "capture_error": null
+}

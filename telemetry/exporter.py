@@ -16,13 +16,19 @@ def write_json(document, stream):
     stream.write('\n')
 
 
+def _csv_cell(value):
+    if isinstance(value, (dict, list)):
+        value = json.dumps(value, sort_keys=True, allow_nan=False)
+    if isinstance(value, str) and value[:1] in ('=', '+', '-', '@', '\t', '\r'):
+        return "'" + value
+    return value
+
+
 def write_csv(rows, columns, stream):
-    writer = csv.DictWriter(stream, fieldnames=columns, lineterminator='\n')
+    writer = csv.DictWriter(stream, fieldnames=columns, extrasaction='ignore', lineterminator='\n')
     writer.writeheader()
     for row in rows:
-        writer.writerow({key: json.dumps(value, sort_keys=True, allow_nan=False)
-                         if isinstance(value, (dict, list)) else value
-                         for key, value in row.items()})
+        writer.writerow({key: _csv_cell(value) for key, value in row.items()})
 
 
 def export_events(events, stream, *, output_format='json'):

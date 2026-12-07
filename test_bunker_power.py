@@ -5,13 +5,13 @@ from itertools import product
 from pathlib import Path
 import tempfile
 import unittest
-from fixture_support import historical_fixture
+from fixture_support import historical_fixture, load_replay_image
 from unittest.mock import Mock, patch
 
 import cv2
 import numpy as np
 
-from terrain_handler import bunker_calibration_plan, bunker_power_estimate, is_bunker_state
+from terrain_handler import bunker_calibration_plan, bunker_escape_plan, bunker_power_estimate, is_bunker_state
 from context_manager import ContextObserver, GameCoordinator, verified_bunker_readings
 from automation_core import plan_power
 from game_state import combine_context, parse_context
@@ -30,6 +30,24 @@ def state(**updates):
 
 
 class BunkerPowerTests(unittest.TestCase):
+    def test_completion_bunker_escape_requires_fresh_solo_ownership(self):
+        setup = state(bunker_escape_attempts=1)
+        plan = bunker_escape_plan(setup)
+        game = GameCoordinator(Mock(), Mock(), Mock(), Mock(), target_visible=Mock(return_value=True))
+        safety = Mock(deadline=None, hwnd=42)
+        rect = dict(left=0, top=0, width=1288, height=728)
+        reference = Mock(drag_seconds=2., accuracy_delay=1., anchor=(.5, .5))
+        ownership = {'format': 'SOLO_STROKE', 'players': [live.PLAYER],
+                     'active_player': live.PLAYER, 'ball_owner': live.PLAYER}
+        with (patch.object(game, 'require_turn', return_value=ownership),
+              patch('context_manager.swing_budget', return_value={'allowed': True, 'deadline': None})):
+            self.assertIsNone(game.arm_stroke(safety, None, rect, setup, reference, recovery_plan=plan))
+        self.assertAlmostEqual(plan['power'], .65)
+        game.target_visible.assert_called_once_with(42, 644, 364)
+        with patch.object(game, 'require_turn', return_value={'format': 'MATCH_PLAY'}):
+            with self.assertRaisesRegex(RuntimeError, 'verified solo player and ball owner'):
+                game.arm_stroke(safety, None, rect, setup, reference, recovery_plan=plan)
+
     def test_calibration_trial_changes_with_live_conditions(self):
         setup=state(player=True)
         first=bunker_calibration_plan(setup,1,3)
@@ -64,7 +82,7 @@ class BunkerPowerTests(unittest.TestCase):
 
     def test_real_saved_bunker_label_preserves_display_without_inferring_loss(self):
         live.setup()
-        frame = cv2.imread(str(ROOT/'automation_debug/bunker_transition_fixture_20261110.png'))
+        frame = load_replay_image('bunker_transition_fixture_20261110.png')
         self.assertIsNotNone(frame)
         result = verified_bunker_readings([dict(text='BUNKER')], frame)
         self.assertIsNotNone(result)

@@ -6,12 +6,15 @@ import cv2
 import numpy as np
 import execution_engine as live
 from automation_core import Distance,resolve_target_distance
+from fixture_support import load_replay_image
 from vision_engine import visible_hole_lock
 
 PROJECT=Path(__file__).resolve().parent
-DRIVER=Path(__file__).with_name('preflight.png')
-if not DRIVER.is_file():
-    DRIVER=PROJECT/'automation_debug/driver_preflight_fixture_20261110.png'
+
+
+def _load_driver():
+    local = Path(__file__).with_name('preflight.png')
+    return cv2.imread(str(local)) if local.is_file() else load_replay_image('driver_preflight_fixture_20261110.png')
 
 
 class LiveReadingTests(unittest.TestCase):
@@ -20,7 +23,7 @@ class LiveReadingTests(unittest.TestCase):
         live.setup()
 
     def test_driver_tee_target_is_separate_from_range_and_hole_distance(self):
-        frame=cv2.imread(str(DRIVER))
+        frame=_load_driver()
         self.assertIsNotNone(frame)
         h,w=frame.shape[:2]
         with patch.object(live,'CALIBRATION',PROJECT/'automation_accuracy.json'), \
@@ -37,7 +40,7 @@ class LiveReadingTests(unittest.TestCase):
         send.assert_not_called()
 
     def test_club_range_and_hole_hud_do_not_replace_hidden_aim_on_tee(self):
-        frame=cv2.imread(str(DRIVER))
+        frame=_load_driver()
         with patch.object(live,'read_sign_distance',return_value=None):
             state=live.shot_state(frame)
         self.assertEqual(state['club_range'],282)
@@ -45,10 +48,8 @@ class LiveReadingTests(unittest.TestCase):
         self.assertIsNone(state['distance'])
 
     def test_live_second_shot_sign_border_does_not_merge_into_cloud(self):
-        path=Path(__file__).with_name('approach_live.png')
-        if not path.is_file():
-            path=PROJECT/'automation_debug/approach_live_fixture_20261110.png'
-        frame=cv2.imread(str(path))
+        local=Path(__file__).with_name('approach_live.png')
+        frame=cv2.imread(str(local)) if local.is_file() else load_replay_image('approach_live_fixture_20261110.png')
         self.assertIsNotNone(frame)
         h,w=frame.shape[:2]
         with patch.object(live,'CALIBRATION',PROJECT/'automation_accuracy.json'), \
@@ -73,9 +74,9 @@ class LiveReadingTests(unittest.TestCase):
         self.assertEqual(exact['distance'],2.4)
 
     def test_actual_putting_lock_is_recognized_but_tee_has_no_lock(self):
-        frame=cv2.imread(str(PROJECT/'automation_debug/short_game_fixture_20261110.png'))
+        frame=load_replay_image('short_game_fixture_20261110.png')
         self.assertIsNotNone(visible_hole_lock(frame,live.find_distance_sign(frame)))
-        tee=cv2.imread(str(DRIVER))
+        tee=_load_driver()
         self.assertIsNone(visible_hole_lock(tee,live.find_distance_sign(tee)))
 
     def test_activation_raises_only_existing_window_without_game_input(self):
@@ -107,7 +108,7 @@ class LiveReadingTests(unittest.TestCase):
             up.assert_called_once()
             self.assertFalse(safety.pressed)
 
-    def test_stuck_button_stops_before_accuracy_phase(self):
+    def test_stuck_button_retains_pending_release_and_retries_at_shutdown(self):
         safety=live.Safety(10,{})
         safety.pressed=True
         with patch.object(live,'mouse_up') as up,patch.object(live,'key_down',return_value=True), \
@@ -115,15 +116,35 @@ class LiveReadingTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'Left button remains held'):
                 safety.release()
             up.assert_called_once()
-            self.assertFalse(safety.pressed)
+            self.assertTrue(safety.pressed)
+        with patch.object(live,'mouse_up') as up,patch.object(live,'key_down',return_value=False):
+            safety.close()
+            up.assert_called_once()
+        self.assertFalse(safety.pressed)
+
+    def test_f9_preserves_stop_and_pending_release_after_native_release_error(self):
+        safety = live.Safety(10, {})
+        safety.pressed = True
+        with patch.object(live, 'mouse_up', side_effect=OSError('release failed')), \
+                patch.object(live, 'key_down', return_value=True):
+            with self.assertRaisesRegex(KeyboardInterrupt, 'F9 emergency stop') as stopped:
+                safety.check()
+            self.assertTrue(safety.pressed)
+            self.assertIn('Release mouse during stop: OSError: release failed', stopped.exception.__notes__)
+        with patch.object(live, 'mouse_up') as up, patch.object(live, 'key_down', return_value=False):
+            safety.close()
+            up.assert_called_once()
+        self.assertFalse(safety.pressed)
 
     def test_existing_held_button_blocks_another_mouse_down(self):
         safety=live.Safety(10,{})
         with patch.object(safety,'check'),patch.object(live,'key_down',return_value=True), \
-                patch.object(live,'send') as send:
+                patch.object(live,'send') as send, patch.object(live,'mouse_up') as up:
             with self.assertRaisesRegex(RuntimeError,'already held'):
                 safety.press()
+            safety.close()
             send.assert_not_called()
+            up.assert_not_called()
 
     def test_clicklock_disabled_only_during_input_and_restored(self):
         with patch.object(live,'clicklock_state',side_effect=[True,False,True]), \
@@ -139,6 +160,14 @@ class LiveReadingTests(unittest.TestCase):
                 with live.clicklock_disabled():
                     raise KeyboardInterrupt('F9')
             self.assertEqual([x.args[0] for x in setting.call_args_list],[False,True])
+
+    def test_clicklock_restore_error_does_not_replace_emergency_stop(self):
+        with patch.object(live, 'clicklock_state', side_effect=[True, False]), \
+                patch.object(live, 'set_clicklock', side_effect=[None, OSError('restore failed')]):
+            with self.assertRaisesRegex(KeyboardInterrupt, 'F9') as stopped:
+                with live.clicklock_disabled():
+                    raise KeyboardInterrupt('F9')
+        self.assertIn('Restore ClickLock: OSError: restore failed', stopped.exception.__notes__)
 
     def test_clicklock_already_off_is_unchanged(self):
         with patch.object(live,'clicklock_state',return_value=False), \

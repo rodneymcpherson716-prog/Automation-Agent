@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools>=69.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "automation-agent"
+version = "0.2.0"
+description = "Fail-closed computer-vision automation framework with SQLite telemetry and audit replay."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "SQLAlchemy>=2.0,<3",
+    "mss>=10.0.0,<11",
+    "numpy>=2.0.0,<3",
+    "opencv-python>=4.10.0,<6",
+    "Pillow>=11.0.0,<14",
+    "pytesseract>=0.3.13,<0.4",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "."]
+python_files = ["test_*.py"]
+norecursedirs = [
+    ".git",
+    ".venv",
+    "venv",
+    "archive",
+    "legacy",
+    "baseline-v26",
+    "automation_debug",
+    "runtime_data",
+]
+addopts = "-ra --strict-markers"
+markers = [
+    "unit: fast offline unit tests with zero external OCR or debug fixtures",
+    "integration: SQLite, telemetry replay, and multi-module integration tests",
+    "replay: saved screenshot and run-log replay tests",
+]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+exclude = ["archive", "legacy", "baseline-v26", ".venv"]

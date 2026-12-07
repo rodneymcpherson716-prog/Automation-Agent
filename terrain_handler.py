@@ -189,3 +189,22 @@ def bunker_calibration_plan(state, hole, stroke, *, reference=None):
     if reference is not None:
         result['calibration_reference']=reference
     return result
+
+
+def bunker_escape_plan(state):
+    """Choose a bounded wedge stroke whose purpose is to get out of sand."""
+    if (not is_bunker_state(state) or state.get('lie') != 'BUNKER'
+            or state.get('unit') != 'yd' or state.get('club_unit') != 'yd'
+            or state.get('putt') is not False or state.get('mode') not in ('FULL', 'CHIP', 'PITCH')
+            or state.get('club_name') not in ('LW', 'SW', 'PW', 'GW')):
+        raise ValueError('Bunker escape requires a verified bunker lie and airborne wedge')
+    distance = number(state.get('distance'), 'target distance', .01, 650)
+    club_range = number(state.get('club_range'), 'club range', .01, 650)
+    previous_escapes = state.get('bunker_escape_attempts', 0)
+    floor = min(.90, .55 + .10 * previous_escapes)
+    power = min(.95, max(floor, distance / club_range))
+    return dict(power=power, unclipped_power=distance / club_range,
+                model='bounded bunker escape heuristic', objective='RECOVERY',
+                automatic_swing_allowed=True, strategy_target=distance,
+                intended_area='OUTSIDE_BUNKER', intent_source='planner',
+                correction='Selected wedge range with an escape floor; sand response uncalibrated')

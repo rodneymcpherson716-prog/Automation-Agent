@@ -11,12 +11,22 @@ import math
 from pathlib import Path
 import re
 import sqlite3
+import sys
 import uuid
+
+_SRC = Path(__file__).resolve().parent / 'src'
+if _SRC.is_dir() and str(_SRC) not in sys.path:
+    sys.path.insert(0, str(_SRC))
 
 import cv2
 import numpy as np
 
+from automation_agent.vision.motion import MotionEvidence
+from automation_agent.vision.session import Session
+
+from config import get_player
 from automation_core import allows_minimum_putt_power, consensus, plan_power
+from exceptions.cleanup import preserve_failure
 from terrain_handler import bunker_power_estimate, is_bunker_state
 from shot_store import DATABASE, record_capture
 from telemetry.audit import index_run
@@ -104,6 +114,65 @@ def unit_from_glyphs(patch,sign_width,*,elevation=False):
     return scores[0][1]
 
 
+def compact_badge_yard_unit(patch,sign_width):
+    if patch is None or patch.size==0 or not 55<=sign_width<=67:
+        return None
+    gray=cv2.cvtColor(patch,cv2.COLOR_BGR2GRAY).astype(np.float32)
+    if gray.std()<2:
+        return None
+    high=gray-cv2.GaussianBlur(gray,(0,0),1.5)
+    x_start=int(.50*sign_width)
+    y_limit=int(.30*sign_width)
+
+    def score(rows):
+        best=0.
+        base=np.array([[255 if c=='1' else 0 for c in row] for row in rows],np.float32)
+        for adjustment in (.85,.875,.90,.925,.95,.975,1.,1.025,1.05):
+            scale=sign_width/61*adjustment
+            template=cv2.resize(base,None,fx=scale,fy=scale,interpolation=cv2.INTER_LINEAR)
+            if template.shape[0]>gray.shape[0] or template.shape[1]>gray.shape[1]:
+                continue
+            edge=template-cv2.GaussianBlur(template,(0,0),1.5)
+            correlation=cv2.matchTemplate(high,edge,cv2.TM_CCOEFF_NORMED)
+            raw=cv2.matchTemplate(gray,template,cv2.TM_CCOEFF_NORMED)
+            correlation[raw<.45]=-1
+            upper=correlation[:min(y_limit,correlation.shape[0])]
+            field=upper[:,x_start:]
+            if field.size:
+                best=max(best,float(field.max()))
+        return best
+
+    yard=score(COMPACT_YARD_GLYPHS)
+    feet=score(UNIT_GLYPHS['FT'])
+    return 'YDS' if yard>=.70 and yard-feet>=.075 else None
+
+
+def read_compact_wind_speed(image, read_text):
+    """Require the full MPH label and a separate numeric crop to agree."""
+    import re
+    from PIL import Image
+
+    w, h = image.size
+    def read(box, mode):
+        x1, y1, x2, y2 = box
+        patch = image.crop((round(x1*w/1217), round(y1*h/688),
+                            round(x2*w/1217), round(y2*h/688)))
+        patch = patch.resize((patch.width*8, patch.height*8),
+                             Image.Resampling.LANCZOS).convert("L")
+        config = f"--psm {mode} -c tessedit_char_whitelist=0123456789-MPH"
+        return read_text(np.asarray(patch), config=config).strip()
+
+    label = read((94, 47, 143, 66), 7)
+    digits = read((94, 48, 120, 66), 13)
+    match = re.fullmatch(r"(\d{1,2})\s*-\s*(\d{1,2})\s*MPH", label)
+    numeric = re.fullmatch(r"(\d{1,2})\s*-\s*(\d{1,2})", digits)
+    if match and numeric and match.groups() == numeric.groups():
+        low, high = map(int, match.groups())
+        if 0 <= low <= high <= 50:
+            return (low, high), (label, digits)
+    return None, (label, digits)
+
+
 def parse_wind(text):
     text = text.upper().replace('–','-').replace('—','-')
     m = re.search(r'(?<!\d)(\d{1,2})\s*-\s*(\d{1,2})\s*MPH\b',text)
@@ -130,9 +199,16 @@ def triangle_vector(patch, colour='blue'):
         if len(poly)!=3:
             continue
         angles=[]
+        degenerate = False
         for i in range(3):
             a,b=poly[(i+1)%3]-poly[i],poly[(i+2)%3]-poly[i]
-            angles.append(math.acos(float(np.clip(np.dot(a,b)/(np.linalg.norm(a)*np.linalg.norm(b)),-1,1))))
+            denom = float(np.linalg.norm(a)*np.linalg.norm(b))
+            if not math.isfinite(denom) or denom <= 1e-9:
+                degenerate = True
+                break
+            angles.append(math.acos(float(np.clip(np.dot(a,b)/denom,-1,1))))
+        if degenerate:
+            continue
         order=np.argsort(angles)
         # Wind arrows have a pointed apex. Equilateral arrows do not establish
         # a unique heading; do not invent one from their bounding rectangle.
@@ -141,7 +217,10 @@ def triangle_vector(patch, colour='blue'):
         tip=poly[order[0]]
         base=np.mean(np.delete(poly,order[0],axis=0),axis=0)
         vec=tip-base
-        vec/=np.linalg.norm(vec)
+        norm = float(np.linalg.norm(vec))
+        if not math.isfinite(norm) or norm <= 1e-9:
+            continue
+        vec/=norm
         return tuple(float(v) for v in vec)
     return None
 
@@ -166,7 +245,7 @@ def read_putter_range(frame,ocr):
     """Separate integer/FT reads, with complete centred glyph evidence."""
     H,W=frame.shape[:2]
     patch=frame[int(.938*H):int(.966*H),int(.122*W):int(.172*W)]
-    unit=frame[int(.966*H):int(.989*H),int(.125*W):int(.149*W)]
+    unit=frame[int(.963*H):int(.989*H),int(.125*W):int(.149*W)]
     if not patch.size or not unit.size:
         return None
     mask=cv2.inRange(patch,(100,)*3,(255,)*3)
@@ -181,7 +260,7 @@ def read_putter_range(frame,ocr):
         return None
     # Range text is centred on its fixed HUD column. An erased leading or
     # trailing digit shifts the remaining glyphs and cannot authorize power.
-    if abs(int(.122*W)+(x+right)/2-.138*W)>1.6*W/1288:
+    if abs(int(.122*W)+(x+right)/2-.138*W)>2.2*W/1288:
         return None
     if max(s[3] for _,s in glyphs)-min(s[3] for _,s in glyphs)>2:
         return None
@@ -207,7 +286,8 @@ def read_putter_range(frame,ocr):
                                s[1]<1 or s[1]+s[3]>unit.shape[0]-1 for s in letters):
         return None
     label='FT' if len(letters)==2 else 'YDS'
-    large=cv2.resize(umask,None,fx=10,fy=10,interpolation=cv2.INTER_NEAREST)
+    unit_scale=max(6,round(10*1288/W))
+    large=cv2.resize(umask,None,fx=unit_scale,fy=unit_scale,interpolation=cv2.INTER_NEAREST)
     large=cv2.copyMakeBorder(large,20,20,20,20,cv2.BORDER_CONSTANT,value=0)
     units=[ocr(large,f'--psm {psm} -c tessedit_char_whitelist={label}').strip() for psm in (6,7)]
     if units!=[label,label]:
@@ -295,7 +375,11 @@ def quick_putt_badge(frame,sign,ocr,*,elevation_text=None):
     gray=cv2.cvtColor(patch,cv2.COLOR_BGR2GRAY).astype(np.float32)
     adjacent=float(np.mean(np.abs(gray[:,1:]-gray[:,:-1])))
     repeated=float(np.mean(np.abs(gray[:,2:]-gray[:,:-2])))
-    if adjacent<40 or repeated>=.5*adjacent:
+    v_adjacent=float(np.mean(np.abs(gray[1:,:]-gray[:-1,:])))
+    v_repeated=float(np.mean(np.abs(gray[2:,:]-gray[:-2,:])))
+    horizontal_stipple=adjacent>=40 and repeated<.5*adjacent
+    partial_stipple=adjacent>=25 and v_adjacent>=20 and v_repeated<.5*v_adjacent
+    if not (horizontal_stipple or partial_stipple):
         return None
     results=[]
     grayscale_confirmed=False
@@ -553,7 +637,7 @@ def read_inch_elevation(frame, sign, ocr):
     return number*(direction or 1)/12
 
 
-def read_conditions(frame,sign,ocr,crop,verified_badge=None,numeric_reader=None,*,elevation_only=False,glyph_ocr=None):
+def read_conditions(frame,sign,ocr,crop,verified_badge=None,numeric_reader=None,*,elevation_only=False,glyph_ocr=None,need_green_speed=True):
     raw={}
     elevation=verified_badge['elevation_ft'] if verified_badge else None
     if sign and verified_badge is None and glyph_ocr is not None:
@@ -585,8 +669,6 @@ def read_conditions(frame,sign,ocr,crop,verified_badge=None,numeric_reader=None,
             raw['elevation_number']=number_texts
             raw['elevation_unit']=unit_texts
             numbers=[];units=[]
-            number_texts+=ocr(cv2.inRange(frame[y+int(.49*h):y+int(.95*h),x+int(.33*w):x+int(.73*w)],(175,175,175),(255,255,255)),modes=(6,7),scale=8)
-            unit_texts+=ocr(cv2.inRange(frame[y+int(.57*h):y+int(.94*h),x+int(.74*w):x+int(.97*w)],(175,175,175),(255,255,255)),modes=(6,7),scale=8)
             for t in number_texts:
                 clean=re.sub(r'[|\s]','',t)
                 if re.fullmatch(r'\d{1,3}(?:\.\d{1,2})?',clean):
@@ -598,6 +680,24 @@ def read_conditions(frame,sign,ocr,crop,verified_badge=None,numeric_reader=None,
                 if clean in ('FT','IN'):
                     units.append(clean)
             number,unit=consensus(numbers),consensus(units)
+            if number is None:
+                extra_num=ocr(cv2.inRange(frame[y+int(.49*h):y+int(.95*h),x+int(.33*w):x+int(.73*w)],(175,175,175),(255,255,255)),modes=(6,7),scale=8)
+                number_texts+=extra_num
+                for t in extra_num:
+                    clean=re.sub(r'[|\s]','',t)
+                    if re.fullmatch(r'\d{1,3}(?:\.\d{1,2})?',clean):
+                        numbers.append(float(clean))
+                number=consensus(numbers)
+            if unit is None:
+                extra_unit=ocr(cv2.inRange(frame[y+int(.57*h):y+int(.94*h),x+int(.74*w):x+int(.97*w)],(175,175,175),(255,255,255)),modes=(6,7),scale=8)
+                unit_texts+=extra_unit
+                for t in extra_unit:
+                    clean=re.sub('[^A-Z]','',t.upper())
+                    if clean=='IH':  # The narrow HUD N is consistently read as H.
+                        clean='IN'
+                    if clean in ('FT','IN'):
+                        units.append(clean)
+                unit=consensus(units)
             if number is None and numeric_reader is not None:
                 # Reuse the controller's separately segmented/thresholded
                 # digit reader; no conversion of a bracket or T into a 1.
@@ -650,6 +750,10 @@ def read_conditions(frame,sign,ocr,crop,verified_badge=None,numeric_reader=None,
             if sum(text.strip().upper()=='MPH' for text in units)>=2:
                 speed=consensus([parse_wind(re.sub(r'\s+(?:4?PH)$',' MPH',text.strip().upper()))
                                  for text in wind_texts])
+    if speed is None and glyph_ocr is not None:
+        from PIL import Image
+        wind_image = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+        speed, raw['wind_compact'] = read_compact_wind_speed(wind_image, glyph_ocr)
     vector=triangle_vector(hud_crop(frame,'wind',(.061,.064,.078,.097),crop))
     wind=None
     if speed is not None and (vector is not None or speed[1]==0):
@@ -671,6 +775,25 @@ def read_conditions(frame,sign,ocr,crop,verified_badge=None,numeric_reader=None,
         elif (m:=re.fullmatch(r'([357])W(?:D|O|OD|OOD)?',clean)):
             clubs.append(m[1]+'W')
     club_name=consensus(clubs)
+
+    if club_name is None and glyph_ocr is not None:
+        from PIL import Image
+        height, width = frame.shape[:2]
+        reads = []
+        for box, mode in [((118,646,157,665),7), ((120,647,155,664),13)]:
+            x1,y1,x2,y2 = box
+            patch = frame[round(y1*height/688):round(y2*height/688),
+                          round(x1*width/1217):round(x2*width/1217)]
+            if not patch.size:
+                break
+            image = Image.fromarray(cv2.cvtColor(patch, cv2.COLOR_BGR2RGB))
+            image = image.resize((image.width*8, image.height*8),
+                                 Image.Resampling.LANCZOS).convert("L")
+            config = f"--psm {mode} -c tessedit_char_whitelist=34579WD"
+            reads.append(glyph_ocr(np.asarray(image), config).strip().upper())
+        raw["compact_wood_reads"] = reads
+        if len(reads) == 2 and reads[0] == reads[1] and reads[0] in ("3WD","5WD","7WD"):
+            club_name = reads[0][0] + "W"
     if club_name is None:
         # The tiny iron number can vanish when the brand row enters its crop.
         # Read the lower row independently, but only with a verified IRONS
@@ -742,20 +865,45 @@ def read_conditions(frame,sign,ocr,crop,verified_badge=None,numeric_reader=None,
                 if match:
                     hybrids.append(match[1]+'HY')
             club_name=consensus(hybrids)
-    green_texts=ocr(crop(frame,(.014,.144,.15,.17)),modes=(7,),scale=4)
-    raw['green_speed']=green_texts
+        if club_name is None:
+            hp=hud_crop(frame,'club',(.090,.938,.130,.967),crop)
+            if hp.size:
+                hmask=cv2.inRange(hp,(120,120,120),(255,255,255))
+                hinv=cv2.copyMakeBorder(255-hmask,4,4,4,4,cv2.BORDER_CONSTANT,value=255)
+                htexts=ocr(hinv,modes=(6,7),scale=6)
+                raw['club_hybrid_inv']=htexts
+                hybrids=[]
+                for text in htexts:
+                    match=re.search(r'(?<![A-Z0-9])([2-9])\s*H(?:Y)?(?![A-Z0-9])',text.upper())
+                    if match:
+                        hybrids.append(match[1]+'HY')
+                club_name=consensus(hybrids)
     speeds=[]
-    for t in green_texts:
-        m=re.search(r'\(\s*(\d{1,2}\.\d)\s*\)',t)
-        if m and 4<=float(m[1])<=20:
-            speeds.append(float(m[1]))
-    if consensus(speeds) is None:
-        green_numbers=ocr(crop(frame,(.094,.145,.119,.166)),modes=(6,7),scale=8)
-        raw['green_speed_number']=green_numbers
-        for t in green_numbers:
-            m=re.search(r'(\d{1,2}\.\d)',t)
+    if need_green_speed:
+        green_texts=ocr(crop(frame,(.014,.144,.15,.17)),modes=(7,),scale=4)
+        raw['green_speed']=green_texts
+        for t in green_texts:
+            m=re.search(r'\(\s*(\d{1,2}\.\d)\s*\)',t)
             if m and 4<=float(m[1])<=20:
                 speeds.append(float(m[1]))
+        if consensus(speeds) is None:
+            green_numbers=ocr(crop(frame,(.094,.145,.119,.166)),modes=(6,7),scale=8)
+            raw['green_speed_number']=green_numbers
+            for t in green_numbers:
+                m=re.search(r'(\d{1,2}\.\d)',t)
+                if m and 4<=float(m[1])<=20:
+                    speeds.append(float(m[1]))
+        if consensus(speeds) is None:
+            # Longer labels like CHAMPIONSHIP (13.0) extend past x=0.119.
+            green_wide=ocr(crop(frame,(.094,.142,.135,.166)),modes=(6,7),scale=8)
+            raw['green_speed_wide']=green_wide
+            wide_speeds=[]
+            for t in green_wide:
+                m=re.search(r'(\d{1,2}\.\d)',t)
+                if m and 4<=float(m[1])<=20:
+                    wide_speeds.append(float(m[1]))
+            if consensus(wide_speeds) is not None:
+                speeds=wide_speeds
     return dict(elevation_ft=elevation,wind=wind,club_name=club_name,
                 green_speed=consensus(speeds),conditions_raw=raw)
 
@@ -765,22 +913,31 @@ def visible_hole_lock(frame,sign):
     if sign is None:
         return None
     H,W=frame.shape[:2]
-    hsv=cv2.cvtColor(frame,cv2.COLOR_BGR2HSV)
+    sx,sy,sw,sh=sign
+    y0=max(0,min(H,max(int(.12*H),int(sy-.2*sh))))
+    y1=max(y0,min(H,int(sy+.8*sh)))
+    x0=max(0,min(W,int(.30*W)))
+    x1=max(x0,min(W,int(.82*W)))
+    if y1<=y0 or x1<=x0:
+        return None
+    roi=frame[y0:y1,x0:x1]
+    hsv=cv2.cvtColor(roi,cv2.COLOR_BGR2HSV)
     red=cv2.inRange(hsv,(0,90,110),(12,255,255))|cv2.inRange(hsv,(170,90,110),(179,255,255))
-    sx,sy,sw,sh=sign
-    red[:max(int(.12*H),int(sy-.2*sh))]=0
-    red[min(H,int(sy+.8*sh)):]=0
-    red[:,:int(.30*W)]=0;red[:,int(.82*W):]=0
     _,_,stats,_=cv2.connectedComponentsWithStats(red)
-    sx,sy,sw,sh=sign
-    for x,y,w,h,n in stats[1:]:
+    for rx,ry,w,h,n in stats[1:]:
         if not (n>=25 and .008*W<w<.04*W and .015*H<h<.07*H):
             continue
+        x,y=x0+rx,y0+ry
         cx,cy=x+w/2,y+h/2
         if not (sx+sw<cx<sx+sw*2.2 and sy-.2*sh<cy<sy+.7*sh):
             continue
-        zone=hsv[max(0,y-h//2):min(H,y+h+h//2),max(0,x-w):min(W,x+w*2)]
-        if zone.size and ((zone[:,:,1]<55)&(zone[:,:,2]>190)).mean()>.25:
+        zy0,zy1=max(0,y-h//2),min(H,y+h+h//2)
+        zx0,zx1=max(0,x-w),min(W,x+w*2)
+        patch=frame[zy0:zy1,zx0:zx1]
+        if not patch.size:
+            continue
+        zone=cv2.cvtColor(patch,cv2.COLOR_BGR2HSV)
+        if ((zone[:,:,1]<55)&(zone[:,:,2]>190)).mean()>.25:
             return dict(x=int(cx),y=int(cy),source='visible_lock_beside_target')
     return None
 
@@ -876,10 +1033,13 @@ class PowerCalibration:
                 continue
             if state['mode'] in ('CHIP','PITCH','PUTT') and r.get('travel_basis')!='total':
                 continue
+            elev = r.get('elevation_ft')
+            wind_val = r.get('wind_mph')
             if (r.get('verified') is not True or r.get('mode')!=state['mode']
                     or r.get('unit')!=state['unit'] or r.get('club_name')!=state.get('club_name')
                     or r.get('club_range')!=state['club_range']
-                    or abs(r.get('elevation_ft',999))>1 or (not state['putt'] and r.get('wind_mph',999)>3)
+                    or isinstance(elev, bool) or not isinstance(elev, (int, float)) or not math.isfinite(elev) or abs(elev)>1
+                    or (not state['putt'] and (isinstance(wind_val, bool) or not isinstance(wind_val, (int, float)) or not math.isfinite(wind_val) or wind_val>3))
                     or (state['putt'] and r.get('green_speed')!=state.get('green_speed'))):
                 continue
             identity=r.get('shot_id')
@@ -887,7 +1047,9 @@ class PowerCalibration:
                 continue
             identities.add(identity)
             p,d=r.get('power'),r.get('travel')
-            if isinstance(p,(int,float)) and isinstance(d,(int,float)) and math.isfinite(p) and math.isfinite(d) and .025<=p<=1 and d>0:
+            if (not isinstance(p,bool) and not isinstance(d,bool)
+                    and isinstance(p,(int,float)) and isinstance(d,(int,float))
+                    and math.isfinite(p) and math.isfinite(d) and .025<=p<=1 and d>0):
                 samples.append((p,d))
         samples.sort()
         if len(samples)<2 or samples[-1][0]-samples[0][0]<.10:
@@ -902,11 +1064,12 @@ class PowerCalibration:
             return False
         if any(r.get('shot_id')==shot_id for r in self.records):
             return False
+        player = get_player()
         context=state.get('game_context')
         if context is not None:
             # A profile name does not attribute multiplayer statistics. The
             # runtime binds fresh results to an explicitly observed stats owner.
-            if context.get('verified_stats_owner')!='tigerwould52' or not context.get('permission',{}).get('allowed'):
+            if context.get('verified_stats_owner')!=player or not context.get('permission',{}).get('allowed'):
                 return False
         short_game=state['mode'] in ('CHIP','PITCH')
         record=dict(shot_id=shot_id,verified=True,mode=state['mode'],unit=state['unit'],
@@ -924,14 +1087,21 @@ class PowerCalibration:
                       wind=dict(state['wind']),target_distance=state['distance'],
                       lie_percent_semantics='uninterpreted HUD percentage')
         if context is not None:
-            record.update(owner='tigerwould52',owner_verified=True,lie=state.get('lie'),
+            record.update(owner=player,owner_verified=True,lie=state.get('lie'),
                           format=context.get('format'),teams=context.get('teams',{}))
         self.records.append(record)
         path=Path(path)
         path.parent.mkdir(parents=True,exist_ok=True)
-        temporary=path.with_suffix('.tmp')
-        temporary.write_text(json.dumps(dict(schema=1,observations=self.records),indent=2),encoding='utf-8')
-        temporary.replace(path)
+        from tempfile import NamedTemporaryFile
+        temporary = None
+        try:
+            with NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as stream:
+                temporary = Path(stream.name)
+                json.dump(dict(schema=1,observations=self.records), stream, indent=2, allow_nan=False)
+            temporary.replace(path)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
         return True
 
     def plan(self,state,for_selection=False):
@@ -948,7 +1118,7 @@ class PowerCalibration:
             raise ValueError('Invalid elevation reading')
         strategy=state.get('strategy',{})
         d=strategy.get('target',state['distance'])
-        if not isinstance(d,(int,float)) or not math.isfinite(d) or d<=0:
+        if isinstance(d, bool) or not isinstance(d, (int, float)) or not math.isfinite(d) or d <= 0:
             raise ValueError('Strategy target distance is invalid')
         # Same baseline elevation/wind conventions as existing helpers, now
         # fed by live readings. Coefficients are estimates, not measured course physics.
@@ -958,7 +1128,14 @@ class PowerCalibration:
             effective=max(.1,d+elevation*12.)
             correction='putt baseline: one foot per uphill inch; no airborne wind correction'
         else:
-            along=-wind['screen_dy']*wind['mean_mph']
+            screen_dy = wind.get('screen_dy') if isinstance(wind, dict) else None
+            mean_mph = wind.get('mean_mph') if isinstance(wind, dict) else None
+            if (isinstance(screen_dy, bool) or isinstance(mean_mph, bool)
+                    or not isinstance(screen_dy, (int, float)) or not isinstance(mean_mph, (int, float))
+                    or not math.isfinite(screen_dy) or not math.isfinite(mean_mph)
+                    or not -1.0 <= screen_dy <= 1.0 or not 0.0 <= mean_mph <= 100.0):
+                raise ValueError('Invalid verified wind reading')
+            along=-screen_dy*mean_mph
             # Retain the existing short-shot coefficient (condition_distance
             # used 0.3% below 65 yd), distinct from full-flight estimation.
             wind_rate=.003 if state['mode'] in ('CHIP','PITCH') else .005
@@ -992,158 +1169,5 @@ class PowerCalibration:
                     policy='100% verified first tee shot' if tee else 'distance/conditions')
 
 
-class MotionEvidence:
-    """Separate whole-scene animation from a tracked small bright ball candidate."""
-    def __init__(self,before):
-        self.previous=self.prepare(before)
-        self.motion_frames=0
-        self.peak_change=0.
-        self.tracks=[]
-        self.ball_track=False
-        self.samples=0
-
-    @staticmethod
-    def prepare(frame):
-        h,w=frame.shape[:2]
-        roi=frame[int(.20*h):int(.90*h),int(.18*w):int(.86*w)]
-        return cv2.resize(roi,(480,280))
-
-    def update(self,frame):
-        current=self.prepare(frame)
-        delta=cv2.absdiff(current,self.previous)
-        change=float((delta.max(axis=2)>30).mean())
-        self.peak_change=max(self.peak_change,change)
-        self.motion_frames+=int(change>.025)
-        self.samples+=1
-        hsv=cv2.cvtColor(current,cv2.COLOR_BGR2HSV)
-        bright=cv2.inRange(hsv,(0,0,190),(179,65,255))
-        moving=(delta.max(axis=2)>20).astype(np.uint8)*255
-        mask=cv2.bitwise_and(bright,moving)
-        n,_,stats,centres=cv2.connectedComponentsWithStats(mask)
-        points=[tuple(centres[i]) for i in range(1,n)
-                if 2<=stats[i,4]<=60 and 1<=stats[i,2]<=13 and 1<=stats[i,3]<=13
-                and .35<=stats[i,2]/stats[i,3]<=2.8]
-        new=[]
-        for point in points[:40]:
-            candidates=[t for t in self.tracks if 1<=np.linalg.norm(np.asarray(point)-t[-1])<=45]
-            path=(max(candidates,key=len)+[point]) if candidates else [point]
-            new.append(path[-12:])
-            if len(path)>=4 and np.linalg.norm(np.asarray(path[-1])-path[0])>12:
-                self.ball_track=True
-        self.tracks=new
-        self.previous=current
-
-    def report(self):
-        return dict(scene_motion_observed=self.motion_frames>=3,scene_motion_frames=self.motion_frames,
-                    peak_changed_fraction=round(self.peak_change,4),samples=self.samples,
-                    moving_ball_candidate_tracked=self.ball_track,
-                    note='A bright candidate alone is not proof of a shot; require a stable game-state advance.')
-
-
-class Session:
-    def shot_id(self,number):
-        return self.path.name+':'+getattr(self,'scope','')+str(number)
-
-    def __init__(self,root):
-        self.root=Path(root)
-        self.path=self.root/'automation_debug'/'runs'/(datetime.now().strftime('%Y%m%d_%H%M%S')+'_'+uuid.uuid4().hex[:8])
-        self.path.mkdir(parents=True)
-        self.events_file=(self.path/'events.jsonl').open('a',encoding='utf-8',buffering=1)
-        self.console_file=(self.path/'console.log').open('a',encoding='utf-8',buffering=1)
-        self.status='started'
-        self.audit_pending=False
-        self.meter_frames=deque(maxlen=100)
-        self.console_pending=[]
-        self.event('session_started',path=str(self.path),input_sent=False)
-
-    def event(self,event,**data):
-        self.events_file.write(json.dumps(dict(time=datetime.now().astimezone().isoformat(),event=event,**data),default=str)+'\n')
-        if event == 'shot_attempt_started':
-            self.audit_pending = True
-
-    def shot_stage(self, stage, *, label=None, **data):
-        data=dict(screen_id=getattr(self,'screen_id',None),**data)
-        self.event(stage,**data)
-        if label:
-            self.write(f'{label} {json.dumps(data,sort_keys=True)}\n')
-
-    def shot_observation(self, state, timestamp, yards_text, elevation_text):
-        evidence=dict(hole=state.get('hole'),shot=state.get('shot'),timestamp=timestamp,
-                      observation_source='live_ui')
-        yards=state.get('distance') if state.get('unit')=='yd' else None
-        elevation=state.get('elevation_ft')
-        yardage=dict(raw_yards_text=yards_text if state.get('unit')!='ft' else [],
-                     parsed_yards=yards,distance=state.get('distance'),
-                     distance_unit=state.get('unit'),distance_source=state.get('distance_source'))
-        height=dict(raw_elevation_text=elevation_text,parsed_elevation_feet=elevation,
-                    elevation_detected=elevation is not None)
-        self.shot_stage('yardage_read',**evidence,**yardage)
-        self.shot_stage('elevation_read',**evidence,**height)
-        self.shot_stage('shot_telemetry',label='SHOT_TELEMETRY',**evidence,**yardage,**height)
-
-    def write(self,text):
-        # Queue console text in memory during input; flush at safe phase ends.
-        self.console_pending.append(text)
-
-    def flush_console(self):
-        self.console_file.write(''.join(self.console_pending))
-        self.console_pending.clear()
-        self.console_file.flush()
-
-    def image(self,name,image):
-        scope=getattr(self,'scope','')
-        if scope and not name.startswith(scope):
-            name=scope+name
-        path=self.path/(name+'.png')
-        if image is not None and image.size and not cv2.imwrite(str(path),image):
-            raise OSError(f'Cannot save diagnostic image: {path}')
-        return str(path)
-
-    def state(self,name,state,frame=None):
-        scope=getattr(self,'scope','')
-        if scope and not name.startswith(scope):
-            name=scope+name
-        (self.path/(name+'.json')).write_text(json.dumps(state,indent=2,default=str),encoding='utf-8')
-        if frame is not None:
-            self.image(name,frame)
-
-    def save_shot_capture(self, number, capture):
-        name = f"{getattr(self, 'scope', '')}shot_{number:02d}_capture"
-        self.state(name, capture)
-        if capture.get('verification', {}).get('before_tigerwould52_turn') is not True:
-            return
-        try:
-            record_capture(resolve_runtime_data_path(self.root, DATABASE.name), self.path / f'{name}.json', capture)
-        except (OSError, TypeError, ValueError, sqlite3.Error) as exc:
-            self.event('sqlite_shot_write_failed', shot_id=capture.get('shot_id'), reason=str(exc))
-
-    def meter(self,phase,image,value):
-        # In-memory only until the stroke's time-critical input is finished.
-        self.meter_frames.append((phase,image.copy(),value))
-
-    def flush_meters(self,shot):
-        frames=[]
-        for phase,img,value in self.meter_frames:
-            preview=cv2.resize(img,(900,60))
-            cv2.putText(preview,f'{phase}: {value}',(5,15),cv2.FONT_HERSHEY_SIMPLEX,.4,(255,255,255),1)
-            frames.append(preview)
-        if frames:
-            self.image(f'shot_{shot:02d}_meter_trace',cv2.vconcat(frames))
-        self.meter_frames.clear()
-
-    def close(self,status,**data):
-        self.status=status
-        try:
-            self.event('session_closed',status=status,**data)
-            result={**data,'status':status,'path':str(self.path)}
-            (self.path/'result.json').write_text(json.dumps(result,indent=2),encoding='utf-8')
-            (self.root/'automation_debug'/'latest_run.json').write_text(json.dumps(result,indent=2),encoding='utf-8')
-            self.flush_console()
-            if self.audit_pending:
-                try:
-                    index_run(resolve_runtime_data_path(self.root, DATABASE.name), self.path)
-                except (OSError, sqlite3.Error) as exc:
-                    self.event('sqlite_audit_write_failed', reason=str(exc))
-        finally:
-            self.events_file.close()
-            self.console_file.close()
+# MotionEvidence and Session are maintained in src/automation_agent/vision/
+# and re-exported above for backward compatibility.

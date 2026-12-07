@@ -6,9 +6,9 @@ from unittest.mock import Mock,patch
 import execution_engine as live
 from vision_engine import PowerCalibration
 
-FIXTURE=Path(__file__).with_name('driver_selection_fixture.json')
-if not FIXTURE.is_file():
-    FIXTURE=Path(__file__).resolve().parent / 'automation_debug' / 'driver_selection_fixture_20261110.json'
+from fixture_support import FIXTURES_DIR
+
+FIXTURE=FIXTURES_DIR / 'driver_selection_fixture.json'
 
 class DriverSelectionTests(unittest.TestCase):
     def test_actual_282_yard_driver_is_usable_without_wheel_input(self):

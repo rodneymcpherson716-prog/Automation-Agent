@@ -38,7 +38,7 @@ def _latest_attempts(events, attempt_id, result):
     latest = {}
     for event in events:
         key = (event.round_id, getattr(event, attempt_id))
-        candidate = (event.timestamp, getattr(event, result) is not None, event.event_id)
+        candidate = (getattr(event, result) is not None, event.timestamp, event.event_id)
         prior = latest.get(key)
         if prior is None or candidate > prior[0]:
             latest[key] = (candidate, event)

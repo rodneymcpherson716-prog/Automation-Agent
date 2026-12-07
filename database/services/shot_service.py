@@ -17,8 +17,10 @@ class ShotService:
         self._uow_factory = uow_factory or (lambda: UnitOfWork(session_factory))
 
     @staticmethod
-    def _save(uow, shot_data, result_data):
+    def _save(uow, shot_data, result_data, *, skip_empty_result=False):
         shot = uow.shots.log_shot(**shot_data)
+        if skip_empty_result and not result_data:
+            return uow.shots.as_dict(shot), None
         result = uow.results.record_result(shot_id=shot.id, **result_data)
         return uow.shots.as_dict(shot), uow.results.as_dict(result)
 
@@ -73,7 +75,7 @@ class ShotService:
                 elevation_change=state.get('elevation_ft'), lie=state.get('lie'), power_percent=power,
                 recommended=club_name.casefold() == suggested.casefold(),
                 artifact=str(artifact) if artifact else None,
-            ), result_data)
+            ), result_data, skip_empty_result=True)
             uow.recommendations.create(
                 shot_id=shot['id'], recommended_club=suggested,
                 recommended_power=recommendation.get('power'), recommended_spin=recommendation.get('spin'),

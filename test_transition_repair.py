@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 import execution_engine as live
 from automation_core import Meter, TransitionTracker
+from fixture_support import load_replay_image
 from vision_engine import PowerCalibration
 
 PROJECT=Path(__file__).resolve().parent
@@ -42,10 +43,8 @@ class RepairTests(unittest.TestCase):
 
     def test_real_left_badge_is_38_not_hole_146_or_hybrid_range_190(self):
         live.setup()
-        fixture=Path(__file__).with_name('left_target_hybrid.png')
-        if not fixture.is_file():
-            fixture=PROJECT/'automation_debug/left_target_hybrid_fixture_20261110.png'
-        f=cv2.imread(str(fixture))
+        local=Path(__file__).with_name('left_target_hybrid.png')
+        f=cv2.imread(str(local)) if local.is_file() else load_replay_image('left_target_hybrid_fixture_20261110.png')
         self.assertIsNotNone(f)
         h,w=f.shape[:2]
         with patch.object(live,'CALIBRATION',PROJECT/'automation_accuracy.json'), \

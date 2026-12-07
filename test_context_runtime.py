@@ -5,9 +5,10 @@ from tempfile import TemporaryDirectory
 import hashlib
 import ast
 import json
+import sys
 import unittest
-from unittest.mock import Mock,patch
-from contextlib import redirect_stdout
+from unittest.mock import MagicMock, Mock, patch
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 import io
 
 import cv2
@@ -21,7 +22,7 @@ from game_state import turn_permission
 from vision_engine import PowerCalibration
 from test_game_intelligence import SOLO,MATCH,ALT,PUTT,CONTROL,context
 from runtime_compat import FORMAT_LAYOUT_UNCALIBRATED, PRE_TURN_CONTROLLER, resolve_calibration_path
-from fixture_support import TEST_STROKE, historical_fixture
+from fixture_support import TEST_STROKE, historical_fixture, load_replay_image
 
 
 def state(**changes):
@@ -32,8 +33,7 @@ def state(**changes):
 
 class ContextRuntimeTests(unittest.TestCase):
     def test_actual_alternate_shot_watching_opponent_banner_blocks_swings(self):
-        root=Path(live.__file__).parent
-        frame=cv2.imread(str(root/'automation_debug/runs/20261111_065917_de00af09/initial_geometry.png'))
+        frame=load_replay_image('runs/20261111_065917_de00af09/initial_geometry.png')
         self.assertIsNotNone(frame)
         live.setup()
         with TemporaryDirectory() as folder:
@@ -43,8 +43,7 @@ class ContextRuntimeTests(unittest.TestCase):
         self.assertEqual(c['turn_state'],'WATCHING_OPPONENT',c)
         self.assertFalse(c['permission']['allowed'])
     def test_actual_mss_tee_lie_is_read_without_granting_our_turn(self):
-        root=Path(live.__file__).parent
-        frame=cv2.imread(str(root/'automation_debug/runs/20261111_045104_9c05321e/observation.png'))
+        frame=load_replay_image('runs/20261111_045104_9c05321e/observation.png')
         self.assertIsNotNone(frame)
         live.setup()
         with TemporaryDirectory() as folder:
@@ -57,12 +56,13 @@ class ContextRuntimeTests(unittest.TestCase):
 
     def test_preserved_swing_release_f9_and_motion_code_matches_nov10_backup(self):
         root=Path(live.__file__).parent
-        def definitions(path):
+        def definitions(path, *, renamed_archive=False):
+            tree = ast.parse(path.read_text(encoding='utf-8-sig'))
             return {n.name:ast.dump(n,include_attributes=False)
-                    for n in normalize_runtime_ast(ast.parse(path.read_text(encoding='utf-8-sig'))).body
+                    for n in normalize_runtime_ast(tree, renamed_archive=renamed_archive).body
                     if isinstance(n,(ast.FunctionDef,ast.ClassDef))}
         current=definitions(root/'execution_engine.py')
-        previous=definitions(historical_fixture(root/'archive'/PRE_TURN_CONTROLLER))
+        previous=definitions(historical_fixture(root/'archive'/PRE_TURN_CONTROLLER), renamed_archive=True)
         # The reviewed short-putt fix uses normal steps until feedback appears.
         old_step = ast.dump(ast.parse('step = 1 if remaining < .07 or required < .15 else 4').body[0])
         new_step = ast.dump(ast.parse(
@@ -127,6 +127,60 @@ class ContextRuntimeTests(unittest.TestCase):
             report=json.loads((Path(folder)/'automation_debug/latest_run.json').read_text())
             self.assertIn('uncalibrated',report['reason'])
         find.assert_not_called();activate.assert_not_called();send.assert_not_called();capture.assert_not_called()
+
+    def test_emergency_stop_keeps_exit_code_and_audit_when_cleanup_fails(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        session = live.Session(root)
+        rect = dict(left=0, top=0, width=1288, height=728)
+        capture_session = MagicMock()
+        capture_session.__exit__.side_effect = OSError('capture close failed')
+        output, errors = io.StringIO(), io.StringIO()
+        with (patch.multiple(live, ROOT=root, DEBUG=root/'automation_debug', RECORD=TEST_STROKE,
+                             POWER_OBSERVATIONS=live.POWER_OBSERVATIONS),
+              patch.object(live, 'Session', return_value=session), patch.object(live, 'setup'),
+              patch.object(live.pytesseract, 'get_tesseract_version'),
+              patch.object(live, 'find_target_window', return_value=42),
+              patch.object(live, 'rect_of', return_value=rect), patch.object(live, 'display_id'),
+              patch.object(live, 'capture', return_value=None), patch.object(live, 'user32'),
+              patch.object(live.mss, 'MSS', side_effect=[capture_session, nullcontext()]),
+              patch.object(live, 'clicklock_disabled', return_value=nullcontext()),
+              patch.object(live, 'Safety') as safety, patch.object(live, 'ControllerLock') as lock,
+              patch.object(live, 'ShadowLearning') as learning,
+              patch.object(live, 'run_hole', side_effect=KeyboardInterrupt('F9 emergency stop')),
+              redirect_stdout(output), redirect_stderr(errors)):
+            safety.return_value.close.side_effect = OSError('release cleanup failed')
+            lock.return_value.close.side_effect = OSError('unlock failed')
+            self.assertEqual(live.main(['--one-shot', '--solo-confirmed', '--countdown', '0']), 130)
+            self.assertIs(sys.stdout, output)
+            self.assertIs(sys.stderr, errors)
+            lock.return_value.close.assert_called_once()
+            learning.return_value.close.assert_called_once()
+
+        report = json.loads((session.path/'result.json').read_text(encoding='utf-8'))
+        self.assertEqual(report['reason'], 'F9 emergency stop')
+        self.assertEqual(report['status'], 'stopped_unverified')
+        self.assertEqual(report['cleanup_errors'], [
+            'Close screenshot capture: OSError: capture close failed',
+            'Close safety monitor: OSError: release cleanup failed',
+            'Release controller lock: OSError: unlock failed',
+        ])
+        events = (session.path/'events.jsonl').read_text(encoding='utf-8').splitlines()
+        self.assertEqual(json.loads(events[-1])['cleanup_errors'], report['cleanup_errors'])
+        self.assertTrue(session.events_file.closed)
+        self.assertTrue(session.console_file.closed)
+        self.assertIn('CLEANUP:', errors.getvalue())
+
+    def test_diagnostics_event_failure_still_writes_summary_and_closes_files(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        session = live.Session(root)
+        with patch.object(session, 'event', side_effect=OSError('event log failed')):
+            with self.assertRaisesRegex(OSError, 'event log failed'):
+                session.close('stopped_unverified', reason='F9 emergency stop')
+
+        result = json.loads((session.path/'result.json').read_text(encoding='utf-8'))
+        self.assertEqual(result['reason'], 'F9 emergency stop')
+        self.assertTrue(session.events_file.closed)
+        self.assertTrue(session.console_file.closed)
 
     def test_observer_requires_two_captures_and_resets_on_shot_change(self):
         with TemporaryDirectory() as folder:
@@ -205,6 +259,26 @@ class ContextRuntimeTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'Shot state changed'):
             game.require_turn(Mock(),None,{},state())
         game.move_to.assert_not_called()
+
+    def test_ranked_shot_rechecks_pin_link_before_input(self):
+        planned = state(distance_source='verified_hole_hud')
+        game, _ = self.coordinator([context(SOLO)], s=state(distance_source='floating_target'))
+        safety = Mock()
+        with self.assertRaisesRegex(RuntimeError, 'pin link became unreadable'):
+            game.require_turn(safety, None, {}, planned, ranked=True)
+        safety.press.assert_not_called()
+
+    def test_ranked_stroke_replans_when_a_hazard_does_not_match(self):
+        hazard = dict(kind='WATER', start=40, end=60, unit='yd', current_aim=True)
+        planned = state(verified_hazards=[hazard])
+        game, _ = self.coordinator([])
+        def reread(*args, **kwargs):
+            planned['verified_hazards'] = []
+            return context(SOLO)
+        with patch.object(game, 'require_turn', side_effect=reread):
+            with self.assertRaisesRegex(RuntimeError, 'Aim hazards changed'):
+                game.arm_stroke(Mock(), None, {}, planned, Mock(), ranked=True)
+        game.target_visible.assert_not_called()
 
     def test_timer_deadline_is_armed_before_stroke_and_never_extended(self):
         game,_=self.coordinator([context(MATCH.replace('60','30'))])

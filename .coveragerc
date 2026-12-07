@@ -5,16 +5,42 @@ source =
     caddie
     database
     exceptions
+    src/automation_agent
     telemetry
     vision
+    automation_core
+    automation_learning
+    config
+    context_manager
+    environmental_evidence
     execution_engine
+    game_state
+    learning_data
     main
+    manual_terrain_recorder
+    multiplayer_hud
+    round_manager
+    runtime_compat
     shot_capture
     shot_store
+    terrain_handler
+    terrain_recording
     vision_engine
 omit =
+    test_*.py
     */test_*.py
+    archive/*
+    legacy/*
+    baseline-v26/*
+    tools/*
+    run_offline_tests.py
+    fixture_support.py
 
 [report]
 show_missing = True
-skip_covered = True
+skip_covered = False
+precision = 1
+exclude_lines =
+    pragma: no cover
+    if __name__ == .__main__.:
+    raise NotImplementedError
