@@ -1127,7 +1127,9 @@ def read_sign_distance(frame, sign):
         if unit != 'yd' or not 55 <= w <= 67:
             return None
         value = read_segmented_distance(numeric)
-        if value is None:
+        # Without whole-row confirmation a short result can be the visible
+        # prefix of a faded three-digit distance. Let stable_state retry.
+        if value is None or value < 100 or read_segmented_distance(wide) != value:
             return None
     if value is None:
         value=read_segmented_distance(numeric)
@@ -2779,6 +2781,8 @@ def main(argv=None):
     parser.add_argument('--bunker-reference',type=Path,
                         help='use a matching recorded recovery to size a single bunker layup')
     args = parser.parse_args(argv)
+    if args.controlled_test and (args.start_round or args.holes not in (None, 1)):
+        parser.error("--controlled-test runs exactly one hole")
     if args.start_round:
         if (args.controlled_test or args.holes not in (None, 9) or args.one_shot or args.multiplayer
                 or args.resume_scorecard_hole is not None or args.resume_intro_hole is not None):
