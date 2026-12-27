@@ -1116,6 +1116,12 @@ class GameCoordinator:
                     raise RuntimeError('No game input: fresh solo HUD measurements changed or unverified')
                 safety.wait(.15)
                 continue
+            # If HUD re-verification OCR consumed part of the 4-second freshness
+            # budget, capture a fresh frame immediately before inspect_ready.
+            if time.perf_counter()-captured_at>.75:
+                safety.check()
+                captured_at=time.perf_counter()
+                fresh=self.capture(sct,rect)
             context=self.inspect_ready(safety,sct,rect,fresh,state,captured_at)
             if (original_lie!=(state.get('lie'),state.get('lie_percent'),state.get('lie_loss_percent'))
                     or original_owner!=(context.get('format'),context.get('players'),
