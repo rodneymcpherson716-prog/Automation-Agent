@@ -719,10 +719,16 @@ class Safety:
                 raise RoundFocusInterrupted('Vision lost during a stroke; observe the outcome first')
             self.focus_generation += 1
         print(f'{reason}. Refreshing the game window.', flush=True)
-        try:
-            click_target_titlebar(self.hwnd)
-        except (RuntimeError, OSError) as exc:
-            print(f'Waiting for a usable game title bar: {exc}', flush=True)
+        if user32.GetForegroundWindow() != self.hwnd:
+            try:
+                user32.SetForegroundWindow(self.hwnd)
+            except (AttributeError, OSError):
+                pass
+        if user32.GetForegroundWindow() != self.hwnd:
+            try:
+                click_target_titlebar(self.hwnd)
+            except (RuntimeError, OSError) as exc:
+                print(f'Waiting for a usable game title bar: {exc}', flush=True)
         self.check()
 
     def check(self):
