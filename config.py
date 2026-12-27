@@ -3,12 +3,14 @@
 import os
 
 DEFAULT_PLAYER = 'tigerwould52'
-DEFAULT_DISPLAY_WIDTH = 1920
-DEFAULT_DISPLAY_HEIGHT = 1080
+DEFAULT_DISPLAY_WIDTH = 1366
+DEFAULT_DISPLAY_HEIGHT = 768
 DEFAULT_DISPLAY_MONITOR = 2
 DEFAULT_DISPLAY_FULLSCREEN = True
 LEGACY_CALIBRATED_WIDTH = 1288
 LEGACY_CALIBRATED_HEIGHT = 728
+HD_CALIBRATED_WIDTH = 1920
+HD_CALIBRATED_HEIGHT = 1080
 
 
 def _positive_int(env_name, default):
@@ -44,7 +46,7 @@ def player_display_name(player=None):
 
 
 def get_display_config():
-    """Return the configured target display geometry (default: 1920x1080 fullscreen on Monitor 2)."""
+    """Return the configured target display geometry (default: 1366x768 fullscreen on Monitor 2)."""
     width = _positive_int('AUTOMATION_DISPLAY_WIDTH', DEFAULT_DISPLAY_WIDTH)
     height = _positive_int('AUTOMATION_DISPLAY_HEIGHT', DEFAULT_DISPLAY_HEIGHT)
     monitor = _positive_int('AUTOMATION_DISPLAY_MONITOR', DEFAULT_DISPLAY_MONITOR)
@@ -59,9 +61,12 @@ def get_display_config():
 
 
 def supported_calibrated_dimensions():
-    """Return known calibrated (width, height) geometries including 1288x728 and configured display."""
+    """Return known calibrated (width, height) geometries including 1288x728, 1920x1080, and configured display."""
     display = get_display_config()
-    dims = [(LEGACY_CALIBRATED_WIDTH, LEGACY_CALIBRATED_HEIGHT)]
+    dims = [
+        (LEGACY_CALIBRATED_WIDTH, LEGACY_CALIBRATED_HEIGHT),
+        (HD_CALIBRATED_WIDTH, HD_CALIBRATED_HEIGHT),
+    ]
     target = (display['width'], display['height'])
     if target not in dims:
         dims.append(target)

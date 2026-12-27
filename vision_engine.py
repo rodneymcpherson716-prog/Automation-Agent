@@ -25,7 +25,7 @@ from automation_agent.vision.motion import MotionEvidence
 from automation_agent.vision.session import Session
 
 from config import get_player
-from automation_core import allows_minimum_putt_power, consensus, plan_power
+from automation_core import allows_minimum_putt_power, consensus, plan_power, putt_effective_distance
 from exceptions.cleanup import preserve_failure
 from terrain_handler import bunker_power_estimate, is_bunker_state
 from shot_store import DATABASE, record_capture
@@ -1123,10 +1123,16 @@ class PowerCalibration:
         # Same baseline elevation/wind conventions as existing helpers, now
         # fed by live readings. Coefficients are estimates, not measured course physics.
         if state['putt']:
-            if state.get('green_speed') is None:
+            green_speed = state.get('green_speed')
+            if (isinstance(green_speed, bool) or not isinstance(green_speed, (int, float))
+                    or not math.isfinite(green_speed) or not 4.0 <= green_speed <= 20.0):
                 raise ValueError('Putting green speed must be readable')
-            effective=max(.1,d+elevation*12.)
-            correction='putt baseline: one foot per uphill inch; no airborne wind correction'
+            effective = putt_effective_distance(d, elevation, green_speed, for_selection=for_selection)
+            correction = (
+                f'putt baseline: uphill/downhill slope + green speed ({green_speed:g})'
+                + ('; firm short-putt tap-in margin' if not for_selection and 0.8 <= d <= 3.5 and elevation >= -0.05 else '')
+                + '; no airborne wind correction'
+            )
         else:
             screen_dy = wind.get('screen_dy') if isinstance(wind, dict) else None
             mean_mph = wind.get('mean_mph') if isinstance(wind, dict) else None
