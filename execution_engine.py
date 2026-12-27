@@ -1036,10 +1036,12 @@ def read_sign_distance(frame, sign):
     numeric = frame[y+int(.06*w):y+int(.39*w),x+int(.12*w):x+int(.74*w)]
     unit_patch = frame[y+int(.12*w):y+int(.40*w),x+int(.72*w):x+int(.98*w)]
     yard_labels = ('YDS','YD','YOS','VDS','VOS','YD5','Y0S','V0S')
+    def _clean_unit_text(raw):
+        normalized = raw.upper().replace('\u00a5', 'Y').replace('$', 'S')
+        return re.sub(r'^[0-9O]+', '', re.sub('[^A-Z0-9]', '', normalized))
     units = []
     for t in ocr_variants(unit_patch,modes=(6,7),scale=8):
-        clean = re.sub('[^A-Z0-9]','',t)
-        clean=re.sub(r'^[0-9O]+','',clean)
+        clean = _clean_unit_text(t)
         if clean in yard_labels:
             units.append('yd')
         elif clean == 'FT':
@@ -1048,13 +1050,14 @@ def read_sign_distance(frame, sign):
     if unit is None:
         wider=frame[y+int(.12*w):y+int(.40*w),x+int(.66*w):x+int(.98*w)]
         for t in ocr_variants(wider,modes=(6,7),scale=8):
-            clean=re.sub(r'^[0-9O]+','',re.sub('[^A-Z0-9]','',t))
+            clean = _clean_unit_text(t)
             if clean in yard_labels:
                 units.append('yd')
             elif clean=='FT':
                 units.append('ft')
         unit=consensus(units)
     glyph_unit_used=False
+    compact_unit_used=False
     if unit is None:
         letter_votes=[]
         for left in (.60,.62):
@@ -1075,7 +1078,7 @@ def read_sign_distance(frame, sign):
         glyph=compact_badge_yard_unit(frame[y:y+h,x:x+w],w)
         if glyph=='YDS':
             unit='yd'
-            glyph_unit_used=True
+            compact_unit_used=True
     if unit is None:
         return None
     # The number crop excludes the tiny unit. Unlike V48, its digits cannot
@@ -1126,12 +1129,16 @@ def read_sign_distance(frame, sign):
             return None
     elif neutral_value is not None:
         value=neutral_value
-    elif glyph_unit_used:
+    elif compact_unit_used:
         # Small badges can defeat whole-row OCR even when all digits are
         # distinct. Keep the independently verified unit and require matching
         # reads of the isolated digits across separate text thresholds.
         if unit != 'yd' or not 55 <= w <= 67:
             return None
+        value = read_segmented_distance(numeric)
+        if value is None:
+            return None
+    elif glyph_unit_used and value is None:
         value = read_segmented_distance(numeric)
         if value is None:
             return None
