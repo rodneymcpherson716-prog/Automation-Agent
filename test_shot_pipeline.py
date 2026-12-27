@@ -78,6 +78,11 @@ class ShotPipelineTests(unittest.TestCase):
         state = dict(mode='FULL', lie='FAIRWAY', distance=60, club_range=100,
                      unit='yd', club_unit='yd', putt=False)
         self.assertEqual(completion_plan(state, 'deadline')['power'], .60)
+        headwind_uphill = dict(state, elevation_ft=9.0, wind=dict(mean_mph=10.0, screen_dx=0.0, screen_dy=1.0))
+        self.assertGreater(completion_plan(headwind_uphill, 'deadline')['power'], .60)
+        short_putt = dict(mode='PUTT', lie='GREEN', distance=1.0, club_range=30,
+                          unit='ft', club_unit='ft', putt=True, elevation_ft=0.0, green_speed=10.0)
+        self.assertAlmostEqual(completion_plan(short_putt, 'deadline')['power'], 1.5 / 30)
         timing.before_swing()
         self.assertEqual(timing.summary()['decision_seconds'], 11)
 

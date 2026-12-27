@@ -37,10 +37,11 @@ class ConfigAndDisplayTests(unittest.TestCase):
             self.assertEqual(config.get_player(), 'tigerwould52')
             self.assertEqual(config.player_display_name(), 'Tigerwould52')
             display = config.get_display_config()
-            self.assertEqual(display['resolution'], (1920, 1080))
+            self.assertEqual(display['resolution'], (1366, 768))
             self.assertEqual(display['monitor'], 2)
             self.assertTrue(display['fullscreen'])
             self.assertTrue(config.is_supported_frame_size(1288, 728))
+            self.assertTrue(config.is_supported_frame_size(1366, 768))
             self.assertTrue(config.is_supported_frame_size(1920, 1080))
             self.assertFalse(config.is_supported_frame_size(800, 600))
 
@@ -71,7 +72,7 @@ class ConfigAndDisplayTests(unittest.TestCase):
         with patch.dict('os.environ', env, clear=True):
             self.assertEqual(config.get_player(), 'tigerwould52')
             display = config.get_display_config()
-            self.assertEqual(display['resolution'], (1920, 1080))
+            self.assertEqual(display['resolution'], (1366, 768))
             self.assertEqual(display['monitor'], 2)
             self.assertTrue(display['fullscreen'])
 

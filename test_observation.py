@@ -416,6 +416,14 @@ class ModelTests(unittest.TestCase):
         plan=obs.PowerCalibration().plan(state)
         self.assertAlmostEqual(plan['effective_distance'],5.3)
         self.assertAlmostEqual(plan['power'],5.3/30)
+        slow_uphill=obs.PowerCalibration().plan(dict(state,distance=10.0,elevation_ft=.25,green_speed=8.0))
+        fast_downhill=obs.PowerCalibration().plan(dict(state,distance=10.0,elevation_ft=-.25,green_speed=12.0))
+        neutral_flat=obs.PowerCalibration().plan(dict(state,distance=10.0,elevation_ft=0.0,green_speed=10.0))
+        self.assertGreater(slow_uphill['power'],neutral_flat['power'])
+        self.assertLess(fast_downhill['power'],neutral_flat['power'])
+        one_foot=obs.PowerCalibration().plan(dict(state,distance=1.0,elevation_ft=0.0,green_speed=10.0))
+        self.assertAlmostEqual(one_foot['effective_distance'],1.5)
+        self.assertAlmostEqual(one_foot['power'],1.5/30)
         with self.assertRaises(ValueError):
             obs.PowerCalibration().plan(dict(state,green_speed=None))
 

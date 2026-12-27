@@ -321,6 +321,74 @@ def allows_minimum_putt_power(state):
             and lock.get('source') == 'visible_lock_beside_target')
 
 
+def putt_effective_distance(distance, elevation_ft, green_speed=10.0, *, for_selection=False):
+    """Adjust putting distance for uphill/downhill slope, green speed, and short tap-in firmness.
+
+    - Reference green speed is 10.0 (Stimp): slower greens need proportionally more power,
+      faster greens need less.
+    - Uphill (+elevation_ft) adds 1 ft per inch scaled by green speed.
+    - Downhill (-elevation_ft) reduces distance more strongly on fast greens.
+    - Short putts (0.8–3.5 ft) get a firm tap-in margin during execution so 1-footers
+      roll cleanly into the cup instead of stopping short.
+    """
+    speed_scale = 10.0 / green_speed
+    slope_inches = elevation_ft * 12.0
+    if slope_inches >= 0:
+        adjusted = (distance + slope_inches) * speed_scale
+    else:
+        adjusted = (distance + slope_inches * (green_speed / 10.0)) * speed_scale
+    tap_in_margin = 0.0
+    if not for_selection and 0.8 <= distance <= 3.5 and elevation_ft >= -0.05:
+        tap_in_margin = 0.5 * (1.0 - max(0.0, distance - 1.5) / 2.5)
+    return max(.1, adjusted + tap_in_margin)
+
+
+def condition_adjusted_power(state, *, for_selection=False, apply_tap_in=None):
+    """Apply verified elevation, green-speed, wind, and lie-loss adjustments when present."""
+    base_ratio = plan_power(state, for_selection=for_selection)
+    distance = state['distance']
+    club_range = state['club_range']
+    elevation = state.get('elevation_ft')
+    has_elevation = (isinstance(elevation, (int, float)) and not isinstance(elevation, bool)
+                     and math.isfinite(elevation) and -300.0 <= elevation <= 300.0)
+    if state.get('putt'):
+        green_speed = state.get('green_speed')
+        has_speed = (isinstance(green_speed, (int, float)) and not isinstance(green_speed, bool)
+                     and math.isfinite(green_speed) and 4.0 <= green_speed <= 20.0)
+        use_tap_in = (not for_selection) if apply_tap_in is None else bool(apply_tap_in)
+        if not has_elevation and not has_speed and not (use_tap_in and 0.8 <= distance <= 3.5):
+            return base_ratio
+        eff = putt_effective_distance(
+            distance,
+            elevation if has_elevation else 0.0,
+            green_speed if has_speed else 10.0,
+            for_selection=not use_tap_in,
+        )
+        return min(.99, max(.025, eff / club_range))
+
+    wind = state.get('wind')
+    has_wind = (isinstance(wind, dict)
+                and isinstance(wind.get('screen_dy'), (int, float)) and not isinstance(wind.get('screen_dy'), bool)
+                and isinstance(wind.get('mean_mph'), (int, float)) and not isinstance(wind.get('mean_mph'), bool)
+                and math.isfinite(wind['screen_dy']) and math.isfinite(wind['mean_mph'])
+                and -1.0 <= wind['screen_dy'] <= 1.0 and 0.0 <= wind['mean_mph'] <= 100.0)
+    loss = state.get('lie_loss_percent')
+    has_loss = (isinstance(loss, (list, tuple)) and len(loss) == 2
+                and all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) for x in loss)
+                and 0 <= loss[0] <= loss[1] < 100)
+    if not has_elevation and not has_wind and not has_loss:
+        return base_ratio
+    effective = distance + (elevation / 3.0 if has_elevation else 0.0)
+    if has_wind:
+        along = -wind['screen_dy'] * wind['mean_mph']
+        wind_rate = .003 if state.get('mode') in ('CHIP', 'PITCH') else .005
+        effective *= (1.0 - wind_rate * along)
+    effective = max(.5, effective)
+    if has_loss:
+        effective /= 1.0 - sum(loss) / 200.0
+    return min(.99, max(.025, effective / club_range))
+
+
 def plan_power(state, for_selection=False):
     # This generic ratio must never be an executable bunker fallback.
     if is_bunker_state(state):

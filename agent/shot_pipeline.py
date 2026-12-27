@@ -5,7 +5,7 @@ import math
 from time import perf_counter
 
 from agent.decision_engine import DecisionEngine
-from automation_core import plan_power
+from automation_core import condition_adjusted_power, plan_power
 from terrain_handler import bunker_escape_plan, bunker_power_estimate, is_bunker_state
 
 
@@ -83,11 +83,11 @@ def build_plan(state, model):
 
 
 def completion_plan(state, reason):
-    """Use the verified current club and avoid additional analysis before input."""
+    """Use the verified current club and preserve verified condition adjustments on fallback."""
     if is_bunker_state(state):
         plan = bunker_escape_plan(state)
     else:
-        ratio = plan_power(state, for_selection=True)
+        ratio = condition_adjusted_power(state, for_selection=True, apply_tap_in=True)
         plan = dict(power=max(.025, ratio), model='selected-range completion fallback',
                     objective='PUTT' if state.get('putt') else 'PROGRESS')
     plan['fallback_reason'] = reason
