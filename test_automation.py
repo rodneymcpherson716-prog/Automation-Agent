@@ -582,7 +582,7 @@ class OverlayProtectionTests(unittest.TestCase):
         safety = Mock(hwnd=42)
         meter = core.Meter(73, 580, 950, 767, 1056, 535)
         rect = dict(left=0, top=0, width=1288, height=728)
-        with patch.object(live, 'point_in_target_window', return_value=False), \\
+        with patch.object(live, 'point_in_target_window', return_value=False), \
              patch.object(live, 'move_to') as move, patch.object(live, 'capture') as capture:
             with self.assertRaises(live.StrokeOverlayBlocked):
                 live.drag_swing(safety, None, rect, ref, meter, .3)
@@ -597,13 +597,15 @@ class OverlayProtectionTests(unittest.TestCase):
         rect = dict(left=0, top=0, width=1288, height=728)
         # Pass every preflight/drag-start point, then obstruct the live drag.
         hit_count = [0]
+        x = rect['left'] + round(ref.anchor[0] * rect['width'])
+        y = rect['top'] + round(ref.anchor[1] * rect['height'])
         clear_points = len(live.stroke_path_preflight(
-            913, 690, rect['top']+max(28, round(.08*rect['height'])),
+            x, y, rect['top']+max(28, round(.08*rect['height'])),
             core.meter_rect(rect), meter))
         def visible(*args):
             hit_count[0] += 1
             return hit_count[0] <= clear_points + 1
-        with patch.object(live, 'point_in_target_window', side_effect=visible), \\
+        with patch.object(live, 'point_in_target_window', side_effect=visible), \
              patch.object(live, 'move_to'), patch.object(live, 'capture') as capture:
             with self.assertRaises(live.StrokeOverlayBlocked):
                 live.drag_swing(safety, None, rect, ref, meter, .3)
@@ -614,12 +616,12 @@ class OverlayProtectionTests(unittest.TestCase):
     def test_keyboard_blocks_accuracy_press(self):
         safety = Mock(hwnd=42)
         ref = core.StrokeReference.from_data(json.loads(TEST_STROKE.read_text()))
-        with patch.object(live, 'capture', return_value=band()), \\
-             patch.object(live, 'green_front', return_value=700), \\
-             patch.object(core.AccuracyTracker, 'update', return_value=True), \\
-             patch.object(live, 'cursor', return_value=(900, 691)), \\
-             patch.object(live, 'point_in_target_window', return_value=False), \\
-             patch.object(live, 'DEBUG', ROOT), patch.object(Path, 'write_text'), \\
+        with patch.object(live, 'capture', return_value=band()), \
+             patch.object(live, 'green_front', return_value=700), \
+             patch.object(core.AccuracyTracker, 'update', return_value=True), \
+             patch.object(live, 'cursor', return_value=(900, 691)), \
+             patch.object(live, 'point_in_target_window', return_value=False), \
+             patch.object(live, 'DEBUG', ROOT), patch.object(Path, 'write_text'), \
              patch.object(cv2, 'imwrite'):
             with self.assertRaises(live.StrokeOverlayBlocked):
                 live.accuracy_click(
