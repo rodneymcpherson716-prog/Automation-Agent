@@ -2050,6 +2050,51 @@ def select_club(safety, sct, rect, state, frame, *, timing=None):
     raise RuntimeError(f'No usable club/range verified for {target:g} {state["unit"]}; stopped')
 
 
+class StrokeOverlayBlocked(RuntimeError):
+    """A foreign window covers an input point; do not retry the stroke."""
+
+
+def require_swing_surface_clear(safety, points, phase):
+    """Fail closed when Windows hit-testing reports a window above the game.
+
+    This uses the existing native WGT/child-window hit test. Offline mocks
+    without a real HWND do not access the desktop.
+    """
+    hwnd = getattr(safety, 'hwnd', None)
+    if not isinstance(hwnd, int) or hwnd == 0:
+        if isinstance(safety, Safety):
+            raise StrokeOverlayBlocked('WGT window identity is unverified; swing blocked')
+        return
+    for x, y in points:
+        x, y = int(x), int(y)
+        try:
+            clear = point_in_target_window(hwnd, x, y)
+        except (OSError, RuntimeError, AttributeError):
+            clear = False
+        if not clear:
+            if DIAGNOSTICS:
+                DIAGNOSTICS.event(
+                    'stroke_overlay_blocked', phase=phase, x=x, y=y,
+                    reason='another window covers a WGT input point')
+            raise StrokeOverlayBlocked(
+                f'WGT input blocked by another window during {phase}; '
+                'mouse released; no automatic retry')
+
+
+def stroke_path_preflight(x, y, upper, region, meter):
+    """Sample the full planned drag corridor, plus the meter control lane."""
+    span = max(1, y - upper)
+    increment = max(1, span // 24)
+    points = [(x, h) for h in range(upper, y + 1, increment)]
+    points.append((x, y))
+    lane = meter.blue_right - meter.blue_left
+    middle_y = region['top'] + region['height'] // 2
+    for fraction in (.2, .5, .8):
+        points.append((region['left'] + meter.blue_left + round(lane * fraction),
+                       middle_y))
+    return points
+
+
 def drag_swing(safety, sct, rect, reference, meter, required):
     """Recorded activation + live yellow-power feedback, with unconditional up."""
     same_size = abs(rect['width']-reference.width)<=10 and abs(rect['height']-reference.height)<=10
@@ -2075,8 +2120,11 @@ def drag_swing(safety, sct, rect, reference, meter, required):
     if y-upper < 50:
         raise RuntimeError('Not enough upward travel')
     safety.check()
+    require_swing_surface_clear(
+        safety, stroke_path_preflight(x, y, upper, r, meter), 'drag preflight')
     move_to(x, y)
     safety.wait(.08)
+    require_swing_surface_clear(safety, [(x, y)], 'drag start')
     started = time.perf_counter()
     best = 0.0
     last_power = None
@@ -2093,6 +2141,7 @@ def drag_swing(safety, sct, rect, reference, meter, required):
     with preserve_failure('Release swing', release_swing):
         while time.perf_counter()-started < max(9, reference.drag_seconds*1.6):
             safety.check()
+            require_swing_surface_clear(safety, [(x, y)], 'drag in progress')
             band = capture(sct, r)
             power = yellow_power(band, meter)
             if DIAGNOSTICS:
@@ -2118,6 +2167,7 @@ def drag_swing(safety, sct, rect, reference, meter, required):
             if y-step < upper:
                 raise RuntimeError(f'Cursor travel exhausted before power target; best {best:.1%}')
             y -= step
+            require_swing_surface_clear(safety, [(x, y)], 'drag movement')
             move_to(x, y)
             safety.wait(cadence)
         raise RuntimeError(f'Power timeout; best observed {best:.1%}')
@@ -2152,6 +2202,14 @@ def accuracy_click(safety, sct, rect, meter, reference):
                 DIAGNOSTICS.meter('green',last_band,edge)
             records.append(dict(t=now-started, edge=edge))
             if tracker.update(now, edge):
+                # Focus alone is insufficient: Windows may have an on-screen
+                # keyboard above the meter while WGT remains foreground.
+                if isinstance(getattr(safety, 'hwnd', None), int):
+                    click_point = cursor()
+                    meter_point = (region['left'] + meter.target,
+                                   region['top'] + region['height']//2)
+                    require_swing_surface_clear(
+                        safety, [click_point, meter_point], 'accuracy click')
                 safety.press()
                 with preserve_failure('Release accuracy click', safety.release):
                     safety.wait(min(.025, max(.010, reference.click_seconds)))
@@ -2614,6 +2672,10 @@ def run_hole(safety, sct, rect, reference, max_shots=15, one_shot=False, *, bunk
                     strokes_started += 1
                     actual = execute_stroke(safety, sct, rect, reference, meter, power, drag_swing, accuracy_click, timing)
                 except (RuntimeError, ScreenShotError, OSError) as exc:
+                    # An obstruction is not a transient vision failure:
+                    # stop even if no mouse-down was sent. Never retry blindly.
+                    if isinstance(exc, StrokeOverlayBlocked):
+                        raise
                     if not completing_round:
                         raise
                     actual = None
