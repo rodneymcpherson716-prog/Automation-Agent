@@ -2162,6 +2162,26 @@ def accuracy_click(safety, sct, rect, meter, reference):
         raise RuntimeError('Moving green return never verified a target crossing; no speculative click')
 
 
+def post_shot_verification_reason(before, state, ready_controls, context, tracker):
+    """Explain the missing transition evidence; never authorize a stroke."""
+    old_hole, old_shot = before.get('hole'), before.get('shot')
+    hole, shot = state.get('hole'), state.get('shot')
+    if old_hole is None or old_shot is None:
+        return 'pre-stroke hole or stroke identity missing'
+    if hole is None or shot is None:
+        return 'new hole or stroke label unreadable'
+    if hole == old_hole and shot <= old_shot:
+        return 'stroke counter has not advanced'
+    if not ready_controls:
+        return 'new swing or meter controls not verified'
+    permission = (context or {}).get('permission') or {}
+    if context is not None and not permission.get('allowed'):
+        return 'turn permission blocked: '+', '.join(permission.get('reasons') or ['unknown'])
+    if tracker.count < 2:
+        return 'waiting for two matching ready stroke HUD readings'
+    return 'stroke transition evidence incomplete'
+
+
 def wait_until_next(safety, sct, rect, before, timeout=90, observer=None):
     tracker = TransitionTracker(before)
     completing_round = getattr(safety, 'complete_round', False) is True
@@ -2170,6 +2190,7 @@ def wait_until_next(safety, sct, rect, before, timeout=90, observer=None):
     scorecard_count = 0
     holed_out_count = 0
     last_report_at = started - 6
+    last_reason_at = started - 6
     generation = getattr(safety, 'focus_generation', None)
     mp_wait_ticks = [0]
     for reopened in observation_windows(
@@ -2259,10 +2280,11 @@ def wait_until_next(safety, sct, rect, before, timeout=90, observer=None):
         # Verify that the prior stroke completed independently of whether the
         # *next* target is temporarily hidden. Full measurements are required
         # again by stable_state before another mouse-down can be sent.
-        ready = (state['player'] and state['mode'] in SUPPORTED_SHOT_MODES
+        ready_controls = (state['player'] and state['mode'] in SUPPORTED_SHOT_MODES
                  and state['club_unit'] in ('yd','ft')
                  and state['putt']==(state['mode']=='PUTT')
                  and swing_button(frame, rect) is not None and ready_meter(frame, rect) is not None)
+        ready = ready_controls
         if context is not None:
             player_id = get_player()
             if (ready and tracker.count and context.get('format')=='SOLO_STROKE'
@@ -2275,6 +2297,20 @@ def wait_until_next(safety, sct, rect, before, timeout=90, observer=None):
                 continue
             ready=ready and context['permission']['allowed']
         outcome = tracker.update(state, ready)
+        if completing_round and not outcome and time.perf_counter()-last_reason_at >= 6:
+            reason = post_shot_verification_reason(before, state, ready_controls, context, tracker)
+            print('VERIFY WAIT: '+reason, flush=True)
+            if DIAGNOSTICS:
+                permission = (context or {}).get('permission') or {}
+                DIAGNOSTICS.event(
+                    'post_shot_verification_pending', reason=reason,
+                    before_hole=before.get('hole'), before_shot=before.get('shot'),
+                    observed_hole=state.get('hole'), observed_shot=state.get('shot'),
+                    controls_ready=bool(ready_controls),
+                    permission_allowed=permission.get('allowed'),
+                    permission_reasons=permission.get('reasons', []),
+                    matching_frames=tracker.count)
+            last_reason_at=time.perf_counter()
         if outcome:
             report=observer.report() if observer else {}
             if observer:
@@ -2287,6 +2323,16 @@ def wait_until_next(safety, sct, rect, before, timeout=90, observer=None):
                     raise RuntimeError('MSS motion observer failed: '+report['capture_error'])
                 if not motion and not solo_advance:
                     if completing_round:
+                        if time.perf_counter()-last_reason_at >= 6:
+                            reason='stroke HUD advanced but video motion evidence is missing'
+                            print('VERIFY WAIT: '+reason, flush=True)
+                            if DIAGNOSTICS:
+                                DIAGNOSTICS.event('post_shot_verification_pending',
+                                                  reason=reason,
+                                                  before_shot=before.get('shot'),
+                                                  observed_shot=state.get('shot'),
+                                                  motion_observed=False)
+                            last_reason_at=time.perf_counter()
                         continue
                     raise RuntimeError('HUD changed without video motion evidence; shot movement unverified')
                 same_hole=(before.get('hole') is not None and state.get('hole')==before['hole'])
