@@ -35,6 +35,8 @@ jobs:
             multiplayer_hud.py round_manager.py runtime_compat.py \
             shot_capture.py shot_store.py terrain_handler.py \
             terrain_recording.py vision_engine.py
+      - name: Test overlay safety with mocked Windows hit testing
+        run: python -m unittest -v test_automation.OverlayProtectionTests
       - name: Run deterministic offline regression suite with coverage
         env:
           AUTOMATION_DISABLE_LOCAL_DEBUG_FIXTURES: "1"
